@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.8" />
+    <ProjectReference Include="../LingCat.LiveKit.Core/LingCat.LiveKit.Core.csproj" />
+    <ProjectReference Include="../LingCat.LiveKit.Media/LingCat.LiveKit.Media.csproj" />
+  </ItemGroup>
+</Project>

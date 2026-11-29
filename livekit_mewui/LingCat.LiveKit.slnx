@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="../mewui_material/src/MewUI.Material/MewUI.Material.csproj" />
+  <Project Path="LingCat.LiveKit.Core/LingCat.LiveKit.Core.csproj" />
+  <Project Path="LingCat.LiveKit.Media/LingCat.LiveKit.Media.csproj" />
+  <Project Path="LingCat.LiveKit.Rtc/LingCat.LiveKit.Rtc.csproj" />
+  <Project Path="LingCat.LiveKit.MewUI/LingCat.LiveKit.MewUI.csproj" />
+  <Project Path="LingCat.LiveKit.Demo/LingCat.LiveKit.Demo.csproj" />
+</Solution>
