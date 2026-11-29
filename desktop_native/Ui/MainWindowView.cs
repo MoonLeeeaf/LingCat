@@ -587,6 +587,16 @@ internal sealed class MainWindowView : Grid
         };
         sidebar.AccountRequested += () => ShowAccountDialog();
         sidebar.SettingsRequested += ShowAppearanceSettings;
+        sidebar.OpenChatRequested += () =>
+        {
+            if (FindVisualRoot() is Window owner && ChatDiscoveryDialog.Open(owner, _auth) is { } chat)
+                OpenProfileChat(chat);
+        };
+        sidebar.SearchChatsRequested += () =>
+        {
+            if (FindVisualRoot() is Window owner && ChatDiscoveryDialog.Search(owner, _auth) is { } chat)
+                ShowChatProfile(_chats.Find(item => item.Id == chat.Id) ?? ChatService.ToSummary(chat));
+        };
         chatList.ChatSelected += chat =>
         {
             _selectedChatId = chat.Id;

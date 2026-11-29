@@ -20,6 +20,7 @@ internal sealed class SidebarView
     private readonly MaterialIconButton _accountButton;
     private readonly AuthSession _auth;
     private SimpleSvgSource? _settingsIcon;
+    private readonly List<SimpleSvgSource> _chatActionIcons = [];
     private ChatListScope _scope = ChatListScope.All;
 
     public SidebarView(AuthSession auth)
@@ -31,11 +32,12 @@ internal sealed class SidebarView
             Variant = MaterialSurfaceVariant.Navigation,
             Padding = new Thickness(10, 14, 10, 12),
             Content = new Grid()
-                .Rows("Auto,Auto,*,Auto")
+                .Rows("Auto,Auto,Auto,*,Auto")
                 .Children(
-                     _accountButton.GridPosition(0, 0),
-                    BuildNavigation().GridPosition(1, 0),
-                     BuildFooter().GridPosition(3, 0)),
+                    _accountButton.GridPosition(0, 0),
+                    BuildChatActions().GridPosition(1, 0),
+                    BuildNavigation().GridPosition(2, 0),
+                    BuildFooter().GridPosition(4, 0)),
         };
 
         UpdateNavVisuals();
@@ -48,6 +50,8 @@ internal sealed class SidebarView
     public event Action? SettingsRequested;
 
     public event Action? AccountRequested;
+    public event Action? OpenChatRequested;
+    public event Action? SearchChatsRequested;
 
     public ChatListScope Scope => _scope;
 
@@ -72,6 +76,7 @@ internal sealed class SidebarView
     {
         UpdateNavVisuals();
         if (_settingsIcon is not null) _settingsIcon.Tint = UiTheme.TextSecondary;
+        foreach (var icon in _chatActionIcons) icon.Tint = UiTheme.TextSecondary;
     }
 
     private MaterialIconButton BuildUserAvatar(AuthSession auth)
@@ -82,11 +87,27 @@ internal sealed class SidebarView
         return button;
     }
 
+    private StackPanel BuildChatActions()
+    {
+        MaterialIconButton ActionButton(string asset, string title, Action action)
+        {
+            var icon = IconAssets.Load(asset, UiTheme.TextSecondary);
+            _chatActionIcons.Add(icon);
+            var button = CreateRoundButton(IconAssets.Create(icon, 22), title);
+            button.Click += action;
+            return button;
+        }
+
+        return new StackPanel().Spacing(4).Margin(0, 12, 0, 0).HorizontalAlignment(HorizontalAlignment.Center)
+            .Children(ActionButton("ic_add.svg", "打开对话", () => OpenChatRequested?.Invoke()),
+                ActionButton("ic_search.svg", "搜索对话", () => SearchChatsRequested?.Invoke()));
+    }
+
     private StackPanel BuildNavigation()
     {
         return new StackPanel()
             .Spacing(10)
-            .Margin(0, 26, 0, 0)
+            .Margin(0, 14, 0, 0)
             .HorizontalAlignment(HorizontalAlignment.Center)
             .Children(
                 CreateNavItem("ic_chats.svg", "全部对话", ChatListScope.All),
