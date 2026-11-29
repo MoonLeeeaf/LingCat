@@ -35,6 +35,7 @@ public sealed class VideoView : SkiaCanvasView
         if (ReferenceEquals(queue, _queue)) return false;
         if (_queue is not null) _queue.FrameAvailable -= RequestPaint;
         _queue = queue;
+        _frame?.Dispose();
         _frame = null;
         LastPresentedFrame = null;
         if (queue is not null) queue.FrameAvailable += RequestPaint;
@@ -56,7 +57,11 @@ public sealed class VideoView : SkiaCanvasView
     {
         canvas.Clear(new SKColor(22, 25, 26));
         var next = _queue?.TakeLatest();
-        _frame = next ?? _frame;
+        if (next is not null)
+        {
+            _frame?.Dispose();
+            _frame = next;
+        }
         if (_frame is null) return;
         var started = Stopwatch.GetTimestamp();
         if (!_renderer.Draw(canvas, area, _frame, Fit, Mirror)) return;
@@ -69,6 +74,7 @@ public sealed class VideoView : SkiaCanvasView
         _disposed = true;
         if (_queue is not null) _queue.FrameAvailable -= RequestPaint;
         _queue = null;
+        _frame?.Dispose();
         _frame = null;
         PaintSurface -= Paint;
         _renderer.Dispose();

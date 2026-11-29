@@ -6,8 +6,9 @@ public readonly record struct VideoFrameInfo(int Width, int Height, int Stride, 
     int RotationDegrees, long TimestampUs);
 
 // The SDK has already copied the native frame into this managed array. Retain it without another copy.
-public sealed class VideoFrameBuffer
+public sealed class VideoFrameBuffer : IDisposable
 {
+    private Action? _release;
     public VideoFrameBuffer(VideoFrameInfo info, ReadOnlyMemory<byte> pixels)
     {
         if (info.Width <= 0 || info.Height <= 0 || info.Stride < (long)info.Width * 4 ||
@@ -19,6 +20,20 @@ public sealed class VideoFrameBuffer
 
     public VideoFrameInfo Info { get; }
     public ReadOnlyMemory<byte> Pixels { get; }
+
+    public static VideoFrameBuffer CopyPooled(VideoFrameInfo info, ReadOnlySpan<byte> pixels)
+    {
+        var pool = System.Buffers.ArrayPool<byte>.Shared;
+        var buffer = pool.Rent(pixels.Length);
+        try
+        {
+            pixels.CopyTo(buffer);
+            return new VideoFrameBuffer(info, buffer.AsMemory(0, pixels.Length)) { _release = () => pool.Return(buffer) };
+        }
+        catch { pool.Return(buffer); throw; }
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
 }
 
 public sealed class VideoFrameQueue
@@ -32,7 +47,11 @@ public sealed class VideoFrameQueue
     public void Publish(VideoFrameBuffer frame)
     {
         Interlocked.Increment(ref _received);
-        if (Interlocked.Exchange(ref _latest, frame) is not null) Interlocked.Increment(ref _dropped);
+        if (Interlocked.Exchange(ref _latest, frame) is { } old)
+        {
+            Interlocked.Increment(ref _dropped);
+            old.Dispose();
+        }
         FrameAvailable?.Invoke();
     }
 

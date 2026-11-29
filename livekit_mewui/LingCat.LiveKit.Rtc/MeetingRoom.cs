@@ -1,9 +1,10 @@
 using LingCat.LiveKit.Core;
+using LingCat.LiveKit.Media;
 using LiveKit.Rtc;
 
 namespace LingCat.LiveKit.Rtc;
 
-public sealed class MeetingRoom : IMeetingRoom
+public sealed partial class MeetingRoom : IMeetingRoom
 {
     private readonly object _sync = new();
     private readonly SemaphoreSlim _lifecycle = new(1);
@@ -14,6 +15,7 @@ public sealed class MeetingRoom : IMeetingRoom
     private readonly List<Task> _retired = [];
     private readonly int _maxVideos;
     private Room? _room;
+    private LocalVideoPublisher? _camera, _screen;
     private bool _disposed;
     private volatile MeetingState _state;
     private volatile string? _videoError;
@@ -26,6 +28,10 @@ public sealed class MeetingRoom : IMeetingRoom
 
     public MeetingState State => _state;
     public string? VideoError => _videoError;
+    public VideoFrameQueue? CameraPreview { get { lock (_sync) return _camera is { Running: true } c ? c.Preview : null; } }
+    public string? CameraError { get { lock (_sync) return _camera?.Error; } }
+    public VideoFrameQueue? ScreenPreview { get { lock (_sync) return _screen is { Running: true } s ? s.Preview : null; } }
+    public string? ScreenError { get { lock (_sync) return _screen?.Error; } }
     public IReadOnlyList<ParticipantInfo> Participants
     {
         get
@@ -44,7 +50,7 @@ public sealed class MeetingRoom : IMeetingRoom
                 var publication = v.Publication;
                 return new VideoTileState(video, new ParticipantInfo(publication.Participant.Identity, publication.Participant.Name),
                     publication.IsMuted, _paused.Contains(video.Sid), publication.Simulcasted,
-                    _speakers.Contains(video.ParticipantIdentity));
+                    _speakers.Contains(video.ParticipantIdentity), IsScreen(publication));
             }).ToArray();
         }
     }
@@ -99,6 +105,7 @@ public sealed class MeetingRoom : IMeetingRoom
         };
         room.TrackSubscribed += (_, args) =>
         {
+            if (args.Track is RemoteAudioTrack) { ReconcileAudio(room); return; }
             if (args.Track is not RemoteVideoTrack) return;
             lock (_sync)
             {
@@ -130,6 +137,11 @@ public sealed class MeetingRoom : IMeetingRoom
             {
                 Retire(_ => true);
                 _subscriptions.Clear(); _paused.Clear(); _speakers.Clear();
+                _camera?.Cancel();
+                _screen?.Cancel();
+                _microphone?.Cancel();
+                _speaker?.Cancel();
+                ClearAudioReceivers();
             }
         }
         if (state == MeetingState.Connected) ReconcileSubscriptions(room, reapply: true);
@@ -149,6 +161,7 @@ public sealed class MeetingRoom : IMeetingRoom
 
     private void ReconcileSubscriptions(Room room, bool reapply = false)
     {
+        ReconcileAudio(room, reapply);
         lock (_sync)
         {
             if (_room != room || _state != MeetingState.Connected) return;
@@ -161,7 +174,19 @@ public sealed class MeetingRoom : IMeetingRoom
                 _paused.Remove(sid);
                 Retire(video => video.Sid == sid);
             }
-            foreach (var publication in available.Values)
+            // Presentations take one of the existing receive slots before camera feeds.
+            var selected = available.Values.OrderByDescending(IsScreen).ThenByDescending(p => _subscriptions.ContainsKey(p.Sid))
+                .Take(_maxVideos).ToDictionary(p => p.Sid);
+            foreach (var sid in _subscriptions.Keys.Where(sid => !selected.ContainsKey(sid)).ToArray())
+            {
+                var previous = _subscriptions[sid];
+                _subscriptions.Remove(sid);
+                _paused.Remove(sid);
+                Retire(video => video.Sid == sid);
+                try { previous.SetSubscribed(false); }
+                catch (Exception ex) { _videoError = ex.GetType().Name; }
+            }
+            foreach (var publication in selected.Values)
             {
                 if (_subscriptions.TryGetValue(publication.Sid, out var previous))
                 {
@@ -183,6 +208,9 @@ public sealed class MeetingRoom : IMeetingRoom
             }
         }
     }
+
+    private static bool IsScreen(RemoteTrackPublication publication) =>
+        publication.Source == global::LiveKit.Proto.TrackSource.SourceScreenshare;
 
     public void SetVideoPaused(string sid, bool paused)
     {
@@ -223,6 +251,56 @@ public sealed class MeetingRoom : IMeetingRoom
     }
 
     public Task SendDataAsync(byte[] payload) => Local().PublishDataAsync(payload);
+
+    public Task StartCameraAsync(CameraSettings settings, CancellationToken token) =>
+        StartVideoAsync(false, (participant, changed) => new LocalVideoPublisher(participant, settings, changed), token);
+
+    public Task StartScreenAsync(ScreenSettings settings, CancellationToken token) =>
+        StartVideoAsync(true, (participant, changed) => new LocalVideoPublisher(participant, settings, changed), token);
+
+    private async Task StartVideoAsync(bool screen, Func<LocalParticipant, Action, LocalVideoPublisher> create, CancellationToken token)
+    {
+        await _lifecycle.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            await StopVideoCoreAsync(screen).ConfigureAwait(false);
+            LocalVideoPublisher publisher;
+            lock (_sync)
+            {
+                if (_state != MeetingState.Connected || _room?.LocalParticipant is not { } participant)
+                    throw new InvalidOperationException("请先加入房间。");
+                publisher = create(participant, () => Changed?.Invoke());
+                if (screen) _screen = publisher; else _camera = publisher;
+            }
+            try { await publisher.Ready.WaitAsync(token).ConfigureAwait(false); }
+            catch { await StopVideoCoreAsync(screen).ConfigureAwait(false); throw; }
+            Changed?.Invoke();
+        }
+        finally { _lifecycle.Release(); }
+    }
+
+    public Task StopCameraAsync() => StopVideoAsync(false);
+    public Task StopScreenAsync() => StopVideoAsync(true);
+
+    private async Task StopVideoAsync(bool screen)
+    {
+        lock (_sync) if (screen) _screen?.Cancel();
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try { await StopVideoCoreAsync(screen).ConfigureAwait(false); Changed?.Invoke(); }
+        finally { _lifecycle.Release(); }
+    }
+
+    private async Task StopVideoCoreAsync(bool screen)
+    {
+        LocalVideoPublisher? publisher;
+        lock (_sync)
+        {
+            if (screen) { publisher = _screen; _screen = null; }
+            else { publisher = _camera; _camera = null; }
+        }
+        if (publisher is not null) await publisher.StopAsync().ConfigureAwait(false);
+    }
     public Task<string> PerformRpcAsync(string identity, string method, string payload) =>
         Local().PerformRpcAsync(identity, method, payload, maxRoundTripLatency: null);
 
@@ -233,6 +311,7 @@ public sealed class MeetingRoom : IMeetingRoom
 
     public async Task DisconnectAsync()
     {
+        lock (_sync) _screen?.Cancel();
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try { await DisconnectCoreAsync().ConfigureAwait(false); }
         finally { _lifecycle.Release(); }
@@ -240,6 +319,10 @@ public sealed class MeetingRoom : IMeetingRoom
 
     private async Task DisconnectCoreAsync()
     {
+        await StopAudioCoreAsync(microphone: true).ConfigureAwait(false);
+        await StopAudioCoreAsync(microphone: false).ConfigureAwait(false);
+        await StopVideoCoreAsync(true).ConfigureAwait(false);
+        await StopVideoCoreAsync(false).ConfigureAwait(false);
         Room? room;
         Task[] receivers;
         lock (_sync)
@@ -264,6 +347,7 @@ public sealed class MeetingRoom : IMeetingRoom
 
     public async ValueTask DisposeAsync()
     {
+        lock (_sync) _screen?.Cancel();
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try { _disposed = true; await DisconnectCoreAsync().ConfigureAwait(false); }
         finally { _lifecycle.Release(); }
@@ -271,4 +355,4 @@ public sealed class MeetingRoom : IMeetingRoom
 }
 
 public enum RemoteVideoQuality { Low, Medium, High }
-public sealed record VideoTileState(RemoteVideo Video, ParticipantInfo Participant, bool Muted, bool Paused, bool Simulcast, bool Speaking);
+public sealed record VideoTileState(RemoteVideo Video, ParticipantInfo Participant, bool Muted, bool Paused, bool Simulcast, bool Speaking, bool IsScreen);

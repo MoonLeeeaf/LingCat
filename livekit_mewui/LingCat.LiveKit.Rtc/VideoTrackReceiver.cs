@@ -36,7 +36,7 @@ internal sealed class VideoTrackReceiver
     public async Task ReleaseAsync()
     {
         try { await Completion.ConfigureAwait(false); }
-        finally { Video.Frames.TakeLatest(); _stop.Dispose(); }
+        finally { Video.Frames.TakeLatest()?.Dispose(); _stop.Dispose(); }
     }
 }
 
