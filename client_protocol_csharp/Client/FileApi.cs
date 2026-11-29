@@ -34,15 +34,17 @@ public sealed record UploadStatusInfo
 /// <summary>分块上传失败（携带 HTTP 状态码）。</summary>
 public sealed class UploadChunkException : Exception
 {
-    public UploadChunkException(HttpStatusCode statusCode, string message, string? responseBody = null)
+    public UploadChunkException(HttpStatusCode statusCode, string message, string? responseBody = null, long? uploadOffset = null)
         : base(message)
     {
         StatusCode = statusCode;
         ResponseBody = responseBody;
+        UploadOffset = uploadOffset;
     }
 
     public HttpStatusCode StatusCode { get; }
     public string? ResponseBody { get; }
+    public long? UploadOffset { get; }
 }
 
 /// <summary>文件上传/获取 API，移植自 client_protocol/FileApi.ts。</summary>
@@ -117,8 +119,8 @@ public static class FileApi
 
     /// <summary>Uploads a file without buffering it in memory. The upload disposes the supplied stream.</summary>
     public static Task<string> UploadFileAsync(LingCatClient client, string uploadToken, Stream fileData,
-        string? mime = null, string? fileName = null, CancellationToken cancellationToken = default) =>
-        UploadFileCoreAsync(client, uploadToken, new StreamContent(fileData), mime, fileName, null, cancellationToken);
+        string? mime = null, string? fileName = null, CancellationToken cancellationToken = default, string? belongToChatId = null) =>
+        UploadFileCoreAsync(client, uploadToken, new StreamContent(fileData), mime, fileName, belongToChatId, cancellationToken);
 
     private static async Task<string> UploadFileCoreAsync(LingCatClient client, string uploadToken, HttpContent fileContent,
         string? mime, string? fileName, string? belongToChatId, CancellationToken cancellationToken)
@@ -184,25 +186,23 @@ public static class FileApi
         CreateUploadSessionOptions options,
         CancellationToken cancellationToken = default)
     {
-        var body = new Dictionary<string, object?>
+        using var body = new MemoryStream();
+        using (var json = new Utf8JsonWriter(body))
         {
-            ["size"] = options.Size,
-            ["file_name"] = options.FileName,
-            ["mime"] = options.Mime,
-        };
-
-        if (!string.IsNullOrEmpty(options.BelongToChatId))
-        {
-            body["belong_to_chat_id"] = options.BelongToChatId;
+            json.WriteStartObject();
+            json.WriteNumber("size", options.Size);
+            json.WriteString("file_name", options.FileName);
+            json.WriteString("mime", options.Mime);
+            if (!string.IsNullOrEmpty(options.BelongToChatId)) json.WriteString("belong_to_chat_id", options.BelongToChatId);
+            if (!string.IsNullOrEmpty(options.Hash)) json.WriteString("hash", options.Hash);
+            json.WriteEndObject();
         }
-
-        if (!string.IsNullOrEmpty(options.Hash)) body["hash"] = options.Hash;
 
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             BuildUrl(client, "upload_file/session"))
         {
-            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
+            Content = new ByteArrayContent(body.ToArray()) { Headers = { ContentType = new("application/json") } },
         };
         request.Headers.TryAddWithoutValidation("Token", token);
 
@@ -216,8 +216,15 @@ public static class FileApi
         }
 
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<UploadSessionInfo>(text)
-            ?? throw new HttpRequestException("Create session returned empty response");
+        using var result = JsonDocument.Parse(text);
+        var root = result.RootElement;
+        return new UploadSessionInfo
+        {
+            UploadId = root.GetProperty("upload_id").GetString() ?? throw new JsonException("Missing upload ID"),
+            UploadToken = root.GetProperty("upload_token").GetString() ?? throw new JsonException("Missing upload token"),
+            Offset = root.GetProperty("offset").GetInt64(),
+            ChunkSize = root.GetProperty("chunk_size").GetInt64(),
+        };
     }
 
     /// <summary>获取上传会话状态。</summary>
@@ -295,7 +302,7 @@ public static class FileApi
     }
 
     /// <summary>断点续传上传，返回文件 hash。</summary>
-    public static async Task<string> UploadFileResumableAsync(
+    public static Task<string> UploadFileResumableAsync(
         LingCatClient client,
         string fileUploadToken,
         byte[] fileData,
@@ -303,9 +310,24 @@ public static class FileApi
         string mime,
         string? belongToChatId = null,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => UploadFileResumableAsync(client, fileUploadToken,
+            new MemoryStream(fileData, writable: false), fileName, mime, belongToChatId, progress, cancellationToken);
+
+    /// <summary>Uploads a seekable stream from its current position with bounded memory and per-file progress (0–100). Disposes the stream.</summary>
+    public static async Task<string> UploadFileResumableAsync(LingCatClient client, string fileUploadToken,
+        Stream fileData, string fileName, string mime, string? belongToChatId = null,
+        IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
-        var totalSize = (long)fileData.Length;
+        using var input = fileData;
+        if (!input.CanRead || !input.CanSeek) throw new ArgumentException("Upload requires a readable, seekable stream.", nameof(fileData));
+        var origin = input.Position;
+        var totalSize = input.Length - origin;
+        if (totalSize == 0)
+        {
+            var hash = await UploadFileAsync(client, fileUploadToken, input, mime, fileName, cancellationToken, belongToChatId).ConfigureAwait(false);
+            progress?.Report(100);
+            return hash;
+        }
 
         var session = await CreateUploadSessionAsync(
             client,
@@ -314,21 +336,26 @@ public static class FileApi
             cancellationToken).ConfigureAwait(false);
 
         var currentOffset = session.Offset;
-        var maxRetries = 5;
         var retries = 0;
+        int lastPercent = -1;
+        void Report(int percent)
+        {
+            if (percent <= lastPercent) return;
+            lastPercent = percent;
+            progress?.Report(percent);
+        }
 
         try
         {
+            if (currentOffset < 0 || currentOffset > totalSize) throw new IOException("Invalid upload offset.");
+            var buffer = new byte[(int)Math.Min(totalSize, session.ChunkSize > 0 ? Math.Min(session.ChunkSize, 8 * 1024 * 1024) : 1024 * 1024)];
             while (currentOffset < totalSize)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var chunkLength = session.ChunkSize > 0
-                    ? Math.Min(totalSize - currentOffset, session.ChunkSize)
-                    : totalSize - currentOffset;
-
-                var chunk = new byte[chunkLength];
-                Array.Copy(fileData, currentOffset, chunk, 0, chunkLength);
+                var chunk = buffer.AsMemory(0, (int)Math.Min(totalSize - currentOffset, buffer.Length));
+                input.Position = origin + currentOffset;
+                await input.ReadExactlyAsync(chunk, cancellationToken).ConfigureAwait(false);
 
                 var startOffset = currentOffset;
 
@@ -341,32 +368,23 @@ public static class FileApi
                         chunk,
                         startOffset,
                         totalSize,
-                        sent =>
-                        {
-                            if (totalSize <= 0) return;
-                            var percent = Math.Floor((startOffset + sent) * 100.0 / totalSize);
-                            progress?.Report(percent);
-                        },
+                        sent => Report(Math.Min(99, (int)((startOffset + sent) * 100.0 / totalSize))),
                         cancellationToken).ConfigureAwait(false);
 
-                    currentOffset += chunkLength;
+                    currentOffset += chunk.Length;
                     retries = 0;
                 }
-                catch (UploadChunkException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+                catch (Exception ex) when (ex is HttpRequestException or IOException or
+                    UploadChunkException { StatusCode: HttpStatusCode.Conflict or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests } ||
+                    ex is UploadChunkException chunkError && (int)chunkError.StatusCode >= 500)
                 {
-                    var status = await GetUploadStatusAsync(
-                        client, session.UploadToken, session.UploadId, cancellationToken)
-                        .ConfigureAwait(false);
-                    currentOffset = status.Offset;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    retries++;
-                    if (retries > maxRetries)
+                    if (++retries > 5) throw;
+                    if (ex is UploadChunkException { StatusCode: HttpStatusCode.Conflict, UploadOffset: { } actual } && actual != currentOffset)
                     {
-                        throw new InvalidOperationException($"Max retries reached: {ex.Message}", ex);
+                        if (actual < 0 || actual > totalSize) throw new InvalidDataException("Invalid upload offset.");
+                        currentOffset = actual;
+                        continue;
                     }
-
                     await Task.Delay(TimeSpan.FromSeconds(retries), cancellationToken).ConfigureAwait(false);
 
                     try
@@ -374,33 +392,34 @@ public static class FileApi
                         var status = await GetUploadStatusAsync(
                             client, session.UploadToken, session.UploadId, cancellationToken)
                             .ConfigureAwait(false);
+                        if (status.Offset < 0 || status.Offset > totalSize || status.TotalSize != totalSize)
+                            throw new InvalidDataException("Invalid upload session status.");
                         currentOffset = status.Offset;
                     }
-                    catch
+                    catch (HttpRequestException exStatus) when (exStatus.StatusCode is null || (int)exStatus.StatusCode >= 500)
                     {
                         // 查询状态失败时继续循环重试。
                     }
                 }
             }
+            var hash = await CompleteUploadAsync(client, session.UploadToken, session.UploadId, cancellationToken).ConfigureAwait(false);
+            Report(100);
+            return hash;
         }
-        catch (OperationCanceledException)
+        catch
         {
-            await AbortUploadAsync(client, session.UploadToken, session.UploadId, CancellationToken.None)
-                .ConfigureAwait(false);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await AbortUploadAsync(client, session.UploadToken, session.UploadId, cleanup.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException) { }
             throw;
         }
-
-        progress?.Report(100);
-
-        return await CompleteUploadAsync(
-            client, session.UploadToken, session.UploadId, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task UploadChunkAsync(
         LingCatClient client,
         string token,
         string uploadId,
-        byte[] chunk,
+        ReadOnlyMemory<byte> chunk,
         long startOffset,
         long totalSize,
         Action<long>? onProgress,
@@ -427,7 +446,8 @@ public static class FileApi
         throw new UploadChunkException(
             response.StatusCode,
             $"Chunk upload failed: {(int)response.StatusCode}",
-            responseBody);
+            responseBody,
+            response.Headers.TryGetValues("Upload-Offset", out var values) && long.TryParse(values.FirstOrDefault(), out var offset) ? offset : null);
     }
 
     private static string BuildUrl(LingCatClient client, string path)
@@ -450,7 +470,7 @@ public static class FileApi
     }
 
     /// <summary>边写入请求流边报告进度的 <see cref="HttpContent"/>。</summary>
-    private sealed class ProgressByteArrayContent(byte[] data, Action<long>? onProgress) : HttpContent
+    private sealed class ProgressByteArrayContent(ReadOnlyMemory<byte> data, Action<long>? onProgress) : HttpContent
     {
         private const int BufferSize = 81920;
 
@@ -464,7 +484,7 @@ public static class FileApi
             while (sent < data.Length)
             {
                 var count = (int)Math.Min(BufferSize, data.Length - sent);
-                await stream.WriteAsync(data.AsMemory((int)sent, count), cancellationToken)
+                await stream.WriteAsync(data.Slice((int)sent, count), cancellationToken)
                     .ConfigureAwait(false);
                 sent += count;
                 onProgress?.Invoke(sent);

@@ -499,16 +499,26 @@ internal sealed partial class MainWindowView : Grid
     {
         if (chat.Sending || _lifetime.IsCancellationRequested) return;
         var sentDraft = chat.Draft;
+        var attachments = chat.Attachments.ToArray();
         chat.Sending = true;
         chat.SendError = null;
         UpdatePage(chat);
         try
         {
-            var message = await _chatService.SendAsync(chat.Id, text).ConfigureAwait(false);
+            var message = await _chatService.SendAsync(chat.Id, text, attachments, (status, percent) => UiThread.Post(() =>
+            {
+                if (_lifetime.IsCancellationRequested || !chat.Sending) return;
+                chat.SendProgress = percent is { } value ? $"{status}（{value}%）" : status;
+                chat.UploadPercent = percent;
+                UpdatePage(chat);
+            }), _lifetime.Token).ConfigureAwait(false);
             UiThread.Post(() =>
             {
                 if (_lifetime.IsCancellationRequested) return;
-                if (chat.Draft == sentDraft) chat.Draft = string.Empty;
+                if (chat.Draft == sentDraft) { chat.Draft = string.Empty; chat.Attachments.Clear(); }
+                else chat.Attachments.RemoveAll(file => !chat.Draft.Contains($"(file:{file.DraftKey})", StringComparison.Ordinal));
+                chat.SendProgress = null;
+                chat.UploadPercent = null;
                 chat.Sending = false;
                 ReceiveMessage(chat, message, replace: false);
             });
@@ -519,6 +529,8 @@ internal sealed partial class MainWindowView : Grid
             {
                 if (_lifetime.IsCancellationRequested) return;
                 chat.Sending = false;
+                chat.SendProgress = null;
+                chat.UploadPercent = null;
                 chat.SendError = $"发送失败：{ex.Message}";
                 UpdatePage(chat);
             });

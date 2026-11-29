@@ -102,7 +102,7 @@ internal sealed class ZoomableImagePreview
         {
             base.OnMouseWheel(e);
             if (e.Handled) return;
-            if (e.ControlKey && e.Delta.Y != 0)
+            if (e.Delta.Y != 0)
                 ZoomTo(Zoom * Math.Pow(Step, e.Delta.Y), e.GetPosition(this));
             else if (CanPan)
                 PanTo(_offset.X - 48 * (e.Delta.X + (e.ShiftKey ? e.Delta.Y : 0)),

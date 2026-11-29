@@ -9,7 +9,7 @@ using MaterialIconButton = MewUI.Material.Controls.IconButton;
 
 namespace LingCat_Desktop.Ui.Components;
 
-internal sealed class ChatPageView
+internal sealed partial class ChatPageView
 {
     private const double FollowThreshold = 16;
     private readonly TextBlock _title = new() { TextTrimming = TextTrimming.CharacterEllipsis };
@@ -17,7 +17,7 @@ internal sealed class ChatPageView
     private readonly ScrollViewer _scroll;
     private readonly MultiLineTextBox _editor;
     private readonly Label _status = new Label().TextWrapping(TextWrapping.Wrap).Margin(4, 0, 4, 4);
-    private readonly MaterialProgressBar _progress = new() { IsVisible = false, Height = 4 };
+    private readonly MaterialProgressBar _progress = new() { IsVisible = false, Height = 4, Maximum = 100 };
     private readonly Button _send;
     private readonly Button _latest;
     private readonly Button _older;
@@ -62,10 +62,15 @@ internal sealed class ChatPageView
         };
         _editor.KeyDown += e =>
         {
+            if (!e.Handled && e.Key == Key.V && e.PrimaryKey && TryPasteAttachments()) { e.Handled = true; return; }
             if (e.Handled || e.Key != Key.Enter || !e.PrimaryKey) return;
             e.Handled = true;
             SendCurrentMessage();
         };
+        _editor.AllowDrop = true;
+        _editor.DragEnter += AcceptAttachmentDrop;
+        _editor.DragOver += AcceptAttachmentDrop;
+        _editor.Drop += DropAttachments;
 
         _send = Icon("ic_send.svg", "发送（Ctrl+Enter）").OnClick(SendCurrentMessage);
         _info = Icon("ic_info.svg", "对话资料").OnClick(() =>
@@ -160,8 +165,8 @@ internal sealed class ChatPageView
     {
         var mic = UnavailableIcon("ic_mic.svg", "录制语音");
         var mood = UnavailableIcon("ic_mood.svg", "贴纸");
-        var attachment = UnavailableIcon("ic_attachment.svg", "添加附件");
-        var actions = new StackPanel().Horizontal().Children(mood, attachment, _send)
+        _attach = Icon("ic_attachment.svg", "添加附件").OnClick(() => _ = PickAttachmentsAsync());
+        var actions = new StackPanel().Horizontal().Children(mood, _attach, _send)
             .VerticalAlignment(VerticalAlignment.Bottom).Margin(0, 0, 0, 4);
         var contents = new Grid().Columns("Auto,*,Auto").Children(
             mic.VerticalAlignment(VerticalAlignment.Bottom).Margin(0, 0, 0, 4).GridPosition(0, 0),
@@ -200,14 +205,17 @@ internal sealed class ChatPageView
         _title.Text = _chat is { } chat ? _auth.Profiles.ChatTitle(chat) : "选择一个对话";
         _editor.IsEnabled = _info.IsEnabled = _meeting.IsEnabled = _chat is not null;
         var error = _chat?.SendError ?? _chat?.HistoryError;
-        _status.Text = error ?? (_chat?.Sending == true ? "正在发送…" : string.Empty);
+        _status.Text = error ?? (_chat?.Sending == true ? _chat.SendProgress ?? "正在发送…" : string.Empty);
         _status.IsVisible = _status.Text.Length != 0;
         _status.Foreground = error is null ? UiTheme.TextSecondary : UiTheme.Danger;
-        _progress.IsVisible = _progress.IsIndeterminate = _chat?.Sending == true;
+        _progress.IsVisible = _chat?.Sending == true;
+        _progress.IsIndeterminate = _progress.IsVisible && _chat?.UploadPercent is null;
+        _progress.Value = _chat?.UploadPercent ?? 0;
         _older.IsVisible = _chat?.HasOlderMessages == true;
         _older.IsEnabled = _chat?.HistoryLoading != true;
         _latest.IsEnabled = _chat?.HistoryLoading != true;
         UpdateLatestButton();
+        RefreshAttachments();
         UpdateSendButton();
     }
 

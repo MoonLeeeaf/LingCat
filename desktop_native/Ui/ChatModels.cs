@@ -27,6 +27,9 @@ internal sealed class ChatSummary
     public bool IsGroup { get; init; }
     public int MemberCount { get; init; }
     public string Draft { get; set; } = string.Empty;
+    public List<Services.ChatAttachment> Attachments { get; } = [];
+    public string? SendProgress { get; set; }
+    public int? UploadPercent { get; set; }
     public bool HistoryLoading { get; set; }
     public bool HistoryInitialized { get; set; }
     public bool HasOlderMessages { get; set; }

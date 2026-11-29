@@ -88,6 +88,7 @@ var window = new Window { Padding = Thickness.Zero }
     .Title("LingCat")
     .Background(UiTheme.WindowBackground)
     .Resizable(1180, 760, 900, 600, 1800, 1200);
+window.AllowDrop = true;
 using var tray = new DesktopTray(window);
 await using var notifications = new DesktopNotifications();
 var root = new AppShellView(tray, notifications);

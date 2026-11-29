@@ -85,12 +85,48 @@ internal sealed class ChatService(AuthSession session)
         Type = entity.Type, Offset = entity.Offset, Length = entity.Length, Data = entity.HasData ? entity.Data : null,
     };
 
-    public async Task<ChatMessage> SendAsync(string chatId, string text)
+    public async Task<ChatMessage> SendAsync(string chatId, string text, IReadOnlyList<ChatAttachment> attachments,
+        Action<string, int?> progress, CancellationToken token)
     {
         var parsed = MessageParser.ParseMessage(text);
+        string? uploadToken = null;
+        var entities = new List<MessageEntity>(parsed.Entities);
+        var files = attachments.ToDictionary(file => file.DraftKey);
+        var references = new List<(int Index, ChatAttachment File)>();
+        for (int i = 0; i < entities.Count; i++)
+        {
+            if (entities[i] is not { Type: "attachment", Data: { } data }) continue;
+            var payload = System.Text.Json.JsonSerializer.Deserialize(data, AttachmentJsonContext.Default.AttachmentPayload);
+            if (payload?.Hash is not { } key || !key.StartsWith("pending-", StringComparison.Ordinal)) continue;
+            if (!files.TryGetValue(key, out var file)) throw new InvalidOperationException("附件引用已失效，请删除该引用并重新添加文件。");
+            references.Add((i, file));
+        }
+        var uploads = references.Select(item => item.File).Where(file => file.Hash is null).Distinct().ToArray();
+        for (int i = 0; i < uploads.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var file = uploads[i];
+            var label = $"正在上传附件 {i + 1}/{uploads.Length}：{file.Name}";
+            progress(label, 0);
+            uploadToken ??= await FileApi.RequestUploadFileTokenAsync(session.Client, new(session.Stored.Token)).WaitAsync(token).ConfigureAwait(false);
+            using var stream = file.Open();
+            file.Hash = await FileApi.UploadFileResumableAsync(session.Client, uploadToken, stream, file.Name,
+                file.Mime, progress: new UploadProgress(value => progress(label, (int)value)), cancellationToken: token).ConfigureAwait(false);
+        }
+        foreach (var (index, file) in references)
+            entities[index] = entities[index] with { Data = System.Text.Json.JsonSerializer.Serialize(
+                new AttachmentPayload(file.Hash!, file.Name), AttachmentJsonContext.Default.AttachmentPayload) };
+        token.ThrowIfCancellationRequested();
+        progress("正在发送…", null);
+        var finalText = parsed.Text;
         uint id = await ChatApi.SendChatMessageAsync(session.Client,
-            new(session.Stored.Token, chatId, parsed.Text, parsed.Entities)).ConfigureAwait(false);
-        return ToMessage(id, parsed.Text, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), session.User.Id, false, parsed.Entities);
+            new(session.Stored.Token, chatId, finalText, entities)).ConfigureAwait(false);
+        return ToMessage(id, finalText, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), session.User.Id, false, entities);
+    }
+
+    private sealed class UploadProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
     }
 
     private static string FormatTime(ulong time)
@@ -100,3 +136,10 @@ internal sealed class ChatService(AuthSession session)
         return local.ToString(local.Date == DateTime.Today ? "HH:mm" : "yyyy-MM-dd HH:mm");
     }
 }
+
+internal sealed record AttachmentPayload(
+    [property: System.Text.Json.Serialization.JsonPropertyName("hash")] string Hash,
+    [property: System.Text.Json.Serialization.JsonPropertyName("name")] string Name);
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(AttachmentPayload))]
+internal partial class AttachmentJsonContext : System.Text.Json.Serialization.JsonSerializerContext;
