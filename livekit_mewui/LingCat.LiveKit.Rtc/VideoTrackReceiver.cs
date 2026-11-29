@@ -10,10 +10,12 @@ internal sealed class VideoTrackReceiver
 {
     private readonly CancellationTokenSource _stop = new();
     public RemoteVideo Video { get; }
+    public RemoteTrackPublication Publication { get; }
     public Task Completion { get; }
 
     public VideoTrackReceiver(TrackSubscribedEventArgs args, Action<string> failed)
     {
+        Publication = args.Publication;
         Video = new(args.Publication.Sid, args.Participant.Identity, args.Publication.Name, new());
         Completion = Task.Run(async () =>
         {

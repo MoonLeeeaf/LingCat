@@ -19,6 +19,7 @@ public sealed class VideoView : SkiaCanvasView
     public VideoFit Fit { get; set; }
     public bool Mirror { get; set; }
     public long Presented { get; private set; }
+    public VideoFrameInfo? LastPresentedFrame { get; private set; }
     public double LastRenderMs { get; private set; }
     public event Action<VideoFrameInfo>? FramePainted;
 
@@ -29,14 +30,16 @@ public sealed class VideoView : SkiaCanvasView
         PaintSurface += Paint;
     }
 
-    public void Bind(VideoFrameQueue? queue)
+    public bool Bind(VideoFrameQueue? queue)
     {
-        if (ReferenceEquals(queue, _queue)) return;
+        if (ReferenceEquals(queue, _queue)) return false;
         if (_queue is not null) _queue.FrameAvailable -= RequestPaint;
         _queue = queue;
         _frame = null;
+        LastPresentedFrame = null;
         if (queue is not null) queue.FrameAvailable += RequestPaint;
         InvalidateVisual();
+        return true;
     }
 
     private void RequestPaint()
@@ -58,7 +61,7 @@ public sealed class VideoView : SkiaCanvasView
         var started = Stopwatch.GetTimestamp();
         if (!_renderer.Draw(canvas, area, _frame, Fit, Mirror)) return;
         LastRenderMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (next is not null) { Presented++; FramePainted?.Invoke(next.Info); }
+        if (next is not null) { Presented++; LastPresentedFrame = next.Info; FramePainted?.Invoke(next.Info); }
     }
 
     protected override void OnDispose()

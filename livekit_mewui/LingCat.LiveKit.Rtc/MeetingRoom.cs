@@ -8,6 +8,9 @@ public sealed class MeetingRoom : IMeetingRoom
     private readonly object _sync = new();
     private readonly SemaphoreSlim _lifecycle = new(1);
     private readonly Dictionary<string, VideoTrackReceiver> _videos = [];
+    private readonly Dictionary<string, RemoteTrackPublication> _subscriptions = [];
+    private readonly HashSet<string> _paused = [];
+    private readonly HashSet<string> _speakers = [];
     private readonly List<Task> _retired = [];
     private readonly int _maxVideos;
     private Room? _room;
@@ -31,9 +34,19 @@ public sealed class MeetingRoom : IMeetingRoom
                 _room?.RemoteParticipants.Values.Select(p => new ParticipantInfo(p.Identity, p.Name)).ToArray() ?? [];
         }
     }
-    public IReadOnlyList<RemoteVideo> Videos
+    public IReadOnlyList<VideoTileState> Videos
     {
-        get { lock (_sync) return _videos.Values.Select(v => v.Video).ToArray(); }
+        get
+        {
+            lock (_sync) return _videos.Values.Select(v =>
+            {
+                var video = v.Video;
+                var publication = v.Publication;
+                return new VideoTileState(video, new ParticipantInfo(publication.Participant.Identity, publication.Participant.Name),
+                    publication.IsMuted, _paused.Contains(video.Sid), publication.Simulcasted,
+                    _speakers.Contains(video.ParticipantIdentity));
+            }).ToArray();
+        }
     }
 
     public event Action? Changed;
@@ -58,7 +71,7 @@ public sealed class MeetingRoom : IMeetingRoom
             try
             {
                 await room.ConnectAsync(credentials.Url.AbsoluteUri, credentials.Token,
-                    new RoomOptions { AutoSubscribe = true, ConnectTimeout = TimeSpan.FromSeconds(15) }, token).ConfigureAwait(false);
+                    new RoomOptions { AutoSubscribe = false, ConnectTimeout = TimeSpan.FromSeconds(15) }, token).ConfigureAwait(false);
                 SetState(room, MeetingState.Connected);
             }
             catch { await DisconnectCoreAsync().ConfigureAwait(false); throw; }
@@ -71,13 +84,26 @@ public sealed class MeetingRoom : IMeetingRoom
         room.ParticipantConnected += (_, _) => Changed?.Invoke();
         room.ParticipantDisconnected += (_, p) => Remove(room, v => v.ParticipantIdentity == p.Identity);
         room.ParticipantNameChanged += (_, _) => Changed?.Invoke();
+        room.TrackPublished += (_, _) => ReconcileSubscriptions(room);
+        room.TrackMuted += (_, _) => Changed?.Invoke();
+        room.TrackUnmuted += (_, _) => Changed?.Invoke();
+        room.ActiveSpeakersChanged += (_, args) =>
+        {
+            lock (_sync)
+            {
+                if (_room != room) return;
+                _speakers.Clear();
+                _speakers.UnionWith(args.Speakers.Select(p => p.Identity));
+            }
+            Changed?.Invoke();
+        };
         room.TrackSubscribed += (_, args) =>
         {
             if (args.Track is not RemoteVideoTrack) return;
             lock (_sync)
             {
                 if (_room != room || _state == MeetingState.Disconnected || _videos.ContainsKey(args.Publication.Sid) ||
-                    _videos.Count >= _maxVideos) return;
+                    !_subscriptions.ContainsKey(args.Publication.Sid) || _videos.Count >= _maxVideos) return;
                 _videos.Add(args.Publication.Sid, new VideoTrackReceiver(args, error =>
                 {
                     lock (_sync) if (_room == room) _videoError = error;
@@ -100,8 +126,13 @@ public sealed class MeetingRoom : IMeetingRoom
         {
             if (_room != room || _state == MeetingState.Disconnected) return;
             _state = state;
-            if (state == MeetingState.Disconnected) Retire(_ => true);
+            if (state == MeetingState.Disconnected)
+            {
+                Retire(_ => true);
+                _subscriptions.Clear(); _paused.Clear(); _speakers.Clear();
+            }
         }
+        if (state == MeetingState.Connected) ReconcileSubscriptions(room, reapply: true);
         Changed?.Invoke();
     }
 
@@ -112,8 +143,72 @@ public sealed class MeetingRoom : IMeetingRoom
             if (_room != room) return;
             Retire(predicate);
         }
+        ReconcileSubscriptions(room);
         Changed?.Invoke();
     }
+
+    private void ReconcileSubscriptions(Room room, bool reapply = false)
+    {
+        lock (_sync)
+        {
+            if (_room != room || _state != MeetingState.Connected) return;
+            var available = room.RemoteParticipants.Values.SelectMany(p => p.TrackPublications.Values)
+                .OfType<RemoteTrackPublication>().Where(p => p.Kind == global::LiveKit.Proto.TrackKind.KindVideo)
+                .ToDictionary(p => p.Sid);
+            foreach (var sid in _subscriptions.Keys.Where(sid => !available.ContainsKey(sid)).ToArray())
+            {
+                _subscriptions.Remove(sid);
+                _paused.Remove(sid);
+                Retire(video => video.Sid == sid);
+            }
+            foreach (var publication in available.Values)
+            {
+                if (_subscriptions.TryGetValue(publication.Sid, out var previous))
+                {
+                    if (!reapply) continue;
+                    if (!ReferenceEquals(previous, publication)) Retire(video => video.Sid == publication.Sid);
+                }
+                else if (_subscriptions.Count >= _maxVideos) continue;
+                _subscriptions[publication.Sid] = publication;
+                try
+                {
+                    if (!publication.IsSubscribed) publication.SetSubscribed(true);
+                    else if (_paused.Contains(publication.Sid)) publication.SetEnabled(false);
+                }
+                catch (Exception ex)
+                {
+                    _subscriptions.Remove(publication.Sid);
+                    _videoError = ex.GetType().Name;
+                }
+            }
+        }
+    }
+
+    public void SetVideoPaused(string sid, bool paused)
+    {
+        lock (_sync)
+        {
+            var publication = GetPublication(sid);
+            publication.SetEnabled(!paused);
+            if (paused) _paused.Add(sid); else _paused.Remove(sid);
+        }
+        Changed?.Invoke();
+    }
+
+    public void SetVideoQuality(string sid, RemoteVideoQuality quality)
+    {
+        lock (_sync) GetPublication(sid).SetVideoQuality(quality switch
+        {
+            RemoteVideoQuality.Low => global::LiveKit.Proto.VideoQuality.Low,
+            RemoteVideoQuality.Medium => global::LiveKit.Proto.VideoQuality.Medium,
+            RemoteVideoQuality.High => global::LiveKit.Proto.VideoQuality.High,
+            _ => throw new ArgumentOutOfRangeException(nameof(quality)),
+        });
+    }
+
+    private RemoteTrackPublication GetPublication(string sid) =>
+        _state == MeetingState.Connected && _videos.TryGetValue(sid, out var receiver)
+            ? receiver.Publication : throw new InvalidOperationException("The video track is not connected.");
 
     // Called under _sync. SDK event handlers signal cancellation; they never await the receiver.
     private void Retire(Func<RemoteVideo, bool> predicate)
@@ -154,6 +249,7 @@ public sealed class MeetingRoom : IMeetingRoom
             _room = null;
             _state = MeetingState.Disconnected;
             Retire(_ => true);
+            _subscriptions.Clear(); _paused.Clear(); _speakers.Clear();
             receivers = _retired.ToArray();
             _retired.Clear();
         }
@@ -173,3 +269,6 @@ public sealed class MeetingRoom : IMeetingRoom
         finally { _lifecycle.Release(); }
     }
 }
+
+public enum RemoteVideoQuality { Low, Medium, High }
+public sealed record VideoTileState(RemoteVideo Video, ParticipantInfo Participant, bool Muted, bool Paused, bool Simulcast, bool Speaking);

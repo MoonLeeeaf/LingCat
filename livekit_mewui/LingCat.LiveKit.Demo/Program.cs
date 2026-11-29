@@ -13,9 +13,11 @@ else throw new PlatformNotSupportedException();
 
 var window = new Window { Title = "LingCat LiveKit", Padding = Thickness.Zero };
 window.Resizable(960, 650, 480, 370, 2200, 1600);
-var room = new MeetingRoom();
+var room = new MeetingRoom(maxVideos: 4);
 using var lifetime = new CancellationTokenSource();
 var smoke = args.Contains("--smoke");
+int expectedTracks = args.Contains("--four-tracks") ? 4 : 1;
+bool expect1080p = args.Contains("--expect-1080p");
 var closing = false;
 var canClose = false;
 window.Closing += e =>
@@ -46,7 +48,9 @@ Application.Create().OnStartup(() =>
     var join = new FilledButton().Content("加入");
     var leave = new TextButton().Content("离开");
     leave.IsEnabled = false;
-    var video = new VideoView(dispatcher);
+    var grid = new VideoGrid();
+    var tiles = new Dictionary<string, (ParticipantTile Tile, Button Pause, Button Quality)>();
+    var waiting = new Label().Text("等待远端视频").HorizontalAlignment(HorizontalAlignment.Center).VerticalAlignment(VerticalAlignment.Center);
     bool busy = false;
     int refreshPending = 0;
     string? error = null;
@@ -61,11 +65,60 @@ Application.Create().OnStartup(() =>
         });
         var people = room.Participants;
         participants.Text = people.Count == 0 ? "暂无远端参会者" : string.Join(" · ", people.Select(p => p.DisplayName.Replace("_", "__")));
-        video.Bind(room.Videos.FirstOrDefault()?.Frames);
-        if (room.Videos.Count == 0) stats.Text = "等待远端视频";
-        if (room.VideoError is { } failure) stats.Text = $"视频接收失败（{failure}）";
+        var videos = room.Videos;
+        foreach (var sid in tiles.Keys.Where(sid => !videos.Any(v => v.Video.Sid == sid)).ToArray())
+        {
+            grid.Remove(tiles[sid].Tile.Root);
+            tiles[sid].Tile.Dispose();
+            tiles.Remove(sid);
+        }
+        foreach (var track in videos)
+        {
+            var sid = track.Video.Sid;
+            if (!tiles.TryGetValue(sid, out var entry))
+            {
+                var pause = new TextButton().Content("暂停");
+                var quality = new TextButton().Content("质量");
+                var tile = new ParticipantTile(dispatcher, new StackPanel().Horizontal().Children(quality, pause));
+                pause.Click += () =>
+                {
+                    if (room.Videos.FirstOrDefault(v => v.Video.Sid == sid) is { } current)
+                        _ = ControlAsync(() => room.SetVideoPaused(sid, !current.Paused));
+                };
+                int qualityIndex = 2;
+                quality.Click += () =>
+                {
+                    var next = (qualityIndex + 1) % 3;
+                    _ = ControlAsync(() => room.SetVideoQuality(sid, (RemoteVideoQuality)next), () =>
+                    {
+                        qualityIndex = next;
+                        quality.Content(next == 0 ? "低" : next == 1 ? "中" : "高");
+                    });
+                };
+                entry = (tile, pause, quality);
+                tiles.Add(sid, entry);
+                grid.Add(tile.Root);
+            }
+            entry.Pause.Content(track.Paused ? "继续" : "暂停");
+            entry.Pause.IsEnabled = room.State == MeetingState.Connected;
+            entry.Quality.IsVisible = track.Simulcast;
+            entry.Quality.IsEnabled = room.State == MeetingState.Connected && !track.Paused;
+            var available = room.State == MeetingState.Connected && !track.Muted && !track.Paused;
+            entry.Tile.Update($"{(track.Speaking ? "● " : "")}{track.Participant.DisplayName} · {track.Video.Name}",
+                available ? track.Video.Frames : null,
+                track.Paused ? "已暂停" : track.Muted ? "视频已关闭" : room.State == MeetingState.Reconnecting ? "正在重连…" : "等待视频");
+        }
+        grid.Reflow();
+        waiting.IsVisible = videos.Count == 0;
+        waiting.Text = room.VideoError is { } failure ? $"视频接收失败（{failure}）" : "等待远端视频";
         join.IsEnabled = !busy && room.State == MeetingState.Disconnected;
         leave.IsEnabled = !busy && room.State != MeetingState.Disconnected;
+    }
+
+    async Task ControlAsync(Action action, Action? success = null)
+    {
+        try { await Task.Run(action).ConfigureAwait(false); dispatcher.BeginInvoke(() => { if (!closing) success?.Invoke(); }); }
+        catch (Exception ex) { dispatcher.BeginInvoke(() => { if (!closing) window.ShowToast($"订阅设置失败（{ex.GetType().Name}）"); }); }
     }
 
     room.Changed += () =>
@@ -75,17 +128,71 @@ Application.Create().OnStartup(() =>
     };
 
     var clock = Stopwatch.StartNew();
-    long lastPresented = 0;
+    var process = Process.GetCurrentProcess();
+    var lastCpu = process.TotalProcessorTime;
+    bool smokeDone = false;
+    string? smokePausedSid = null;
+    long smokeResumeBaseline = -1;
+    bool smokeControlPending = false;
+    async Task ToggleSmokeTrackAsync(string sid, bool paused)
+    {
+        try
+        {
+            await Task.Run(() => room.SetVideoPaused(sid, paused)).ConfigureAwait(false);
+            dispatcher.BeginInvoke(() => smokeControlPending = false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Smoke subscription control failed ({ex.GetType().Name}).");
+            dispatcher.BeginInvoke(() => { Environment.ExitCode = 1; window.Close(); });
+        }
+    }
     var timer = new DispatcherTimer().IntervalMs(1000).OnTick(() =>
     {
-        if (room.Videos.FirstOrDefault() is not { } active || room.VideoError is not null)
-        { clock.Restart(); lastPresented = video.Presented; return; }
-        double fps = (video.Presented - lastPresented) / Math.Max(.001, clock.Elapsed.TotalSeconds);
-        clock.Restart(); lastPresented = video.Presented;
-        stats.Text = $"{fps:F1} FPS · 接收 {active.Frames.Received} · 丢弃 {active.Frames.Dropped} · 绘制 {video.LastRenderMs:F2} ms · 托管内存 {GC.GetTotalMemory(false) / 1048576} MiB";
+        double seconds = Math.Max(.001, clock.Elapsed.TotalSeconds);
+        clock.Restart();
+        process.Refresh();
+        var cpu = process.TotalProcessorTime;
+        foreach (var entry in tiles.Values) entry.Tile.UpdateStats(seconds);
+        stats.Text = $"视频 {tiles.Count}/4 · CPU {(cpu - lastCpu).TotalSeconds / seconds * 100:F0}% · 内存 {process.WorkingSet64 / 1048576} MiB";
+        lastCpu = cpu;
+        if (smoke && !smokeDone && tiles.Count >= expectedTracks)
+        {
+            if (smokeControlPending) return;
+            if (smokePausedSid is null)
+            {
+                if (!tiles.Values.All(t => t.Tile.Video.Presented >= 12 &&
+                    t.Tile.Video.LastPresentedFrame is { } frame &&
+                    (!expect1080p || frame is { Width: 1920, Height: 1080 }))) return;
+                smokePausedSid = tiles.Keys.First();
+                smokeControlPending = true;
+                _ = ToggleSmokeTrackAsync(smokePausedSid, true);
+                return;
+            }
+            if (!tiles.TryGetValue(smokePausedSid, out var tested)) return;
+            if (smokeResumeBaseline < 0)
+            {
+                if (tested.Tile.Frames is not null) return;
+                smokeResumeBaseline = tested.Tile.Video.Presented;
+                smokeControlPending = true;
+                _ = ToggleSmokeTrackAsync(smokePausedSid, false);
+                return;
+            }
+            if (tested.Tile.Video.Presented < smokeResumeBaseline + 12 || !tiles.Values.All(t =>
+                t.Tile.Video.LastPresentedFrame is { } frame && (!expect1080p || frame is { Width: 1920, Height: 1080 }))) return;
+            smokeDone = true;
+            Console.WriteLine("Remote video paused and resumed.");
+            foreach (var (sid, entry) in tiles)
+            {
+                var video = entry.Tile.Video;
+                var frame = video.LastPresentedFrame!.Value;
+                Console.WriteLine($"{sid}: {frame.Width}x{frame.Height} {frame.Format}, rendered {video.Presented} frames; {video.PathDescription}");
+            }
+            window.Close();
+        }
     });
     timer.Start();
-    window.Closed += () => { timer.Stop(); video.Dispose(); };
+    window.Closed += () => { timer.Stop(); foreach (var entry in tiles.Values) entry.Tile.Dispose(); process.Dispose(); };
 
     async Task ActAsync(bool connect, string? token = null)
     {
@@ -118,30 +225,20 @@ Application.Create().OnStartup(() =>
                 jwt.Margin(0, 0, 8, 0).GridPosition(0, 1), join.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 2),
                 leave.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 3)).GridPosition(0, 0),
             new StackPanel().Spacing(4).Children(state, participants).Margin(0, 8, 0, 8).GridPosition(1, 0),
-            video.GridPosition(2, 0), stats.Margin(0, 8, 0, 0).GridPosition(3, 0)),
+            new Grid().Children(grid, waiting).GridPosition(2, 0), stats.Margin(0, 8, 0, 0).GridPosition(3, 0)),
     };
 
     if (smoke)
     {
-        bool done = false;
         var watchdog = new DispatcherTimer().IntervalMs(25000).OnTick(() =>
         {
-            if (done) return;
-            Console.Error.WriteLine($"No rendered remote video: {state.Text}; {stats.Text}");
+            if (smokeDone) return;
+            Console.Error.WriteLine($"Expected {expectedTracks} rendered tracks: {state.Text}; {stats.Text}");
             Environment.ExitCode = 1;
             window.Close();
         });
         watchdog.Start();
         window.Closed += watchdog.Stop;
-        video.FramePainted += frame =>
-        {
-            if (done || video.Presented < 12) return;
-            done = true;
-            Console.WriteLine($"Rendered {video.Presented} remote frames: {frame.Width}x{frame.Height} {frame.Format}; {video.PathDescription}");
-            var finish = new DispatcherTimer().IntervalMs(2000);
-            finish.Tick += () => { finish.Stop(); window.Close(); };
-            finish.Start();
-        };
         _ = ActAsync(true, Environment.GetEnvironmentVariable("LIVEKIT_TOKEN"));
     }
 }).Run(window);
