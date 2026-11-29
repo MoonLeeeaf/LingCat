@@ -56,6 +56,13 @@ if (commandArgs.Contains("--test-notification") && OperatingSystem.IsLinux())
     return;
 }
 
+using var instance = SingleInstance.TryAcquire();
+if (instance is null)
+{
+    Console.Error.WriteLine("LingCat Desktop 已在运行，请使用现有窗口或系统托盘。");
+    return;
+}
+
 startUp();
 ImageDecoders.RegisterFallback(new PhotoDecoder());
 
