@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>LingCat.ClientProtocol</RootNamespace>
-    <AssemblyName>LingCat-ClientProtocol</AssemblyName>
+    <AssemblyName>LingCat.ClientProtocol</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>

@@ -1,8 +1,8 @@
-# LingCat-ClientProtocol
+# LingCat.ClientProtocol
 
 LingCat 客户端的 C# 协议库，由 `protocol/*.proto` 通过 `protoc` 生成。
 
-- 项目文件：`LingCat-ClientProtocol.csproj`
+- 项目文件：`LingCat.ClientProtocol.csproj`
 - 目标框架：`net10.0`
 - 依赖：`Google.Protobuf`、`BouncyCastle.Cryptography`
 - 生成代码：`Proto/Classes.cs`、`Proto/Methods.cs`

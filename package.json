@@ -19,6 +19,7 @@
         "build-web-for-electron": "cd client && npm run build-for-electron",
         "start-electron": "npm run build-web-for-electron && cd desktop_electron && npm run start",
         "start-desktop-native": "cd desktop_native && dotnet run",
+        "build-desktop-native": "cd desktop_native && dotnet publish -c Release",
         "build-electron": "npm run build-web-for-electron && cd desktop_electron && npm run make",
         "build-android-client": "cd android_client && sh gradlew assembleDebug",
         "generate-proto": "npx pbjs -t static-module -w esm -o ./protocol/lingcat-proto.js -d ./protocol/classes.proto ./protocol/methods.proto",
