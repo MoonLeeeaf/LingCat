@@ -13,7 +13,7 @@ namespace LingCat_Desktop.Ui;
 /// 主窗口三段式布局：导航栏 / 对话列表 / 聊天页。
 /// Material 控件自行换色；仅刷新聊天等业务专属视觉。
 /// </summary>
-internal sealed class MainWindowView : Grid
+internal sealed partial class MainWindowView : Grid
 {
     private readonly AuthSession _auth;
     private readonly DesktopTray _tray;
@@ -86,6 +86,7 @@ internal sealed class MainWindowView : Grid
         _connectionSubscription?.Dispose();
         _connectionSubscription = null;
         _accountDialog?.Close();
+        _meetingWindow?.Close();
     }
 
     private async Task PollChatsAsync(CancellationToken token)
@@ -143,6 +144,10 @@ internal sealed class MainWindowView : Grid
     {
         switch (package.MethodId)
         {
+            case Methods.Meeting_Ended_Event:
+                var ended = Proto.Meeting_Ended_Event.Parser.ParseFrom(package.Data);
+                UiThread.Post(() => CloseEndedMeeting(ended.ChatId, ended.MeetingId));
+                break;
             case Methods.User_Remarks_Changed_Event:
                 UiThread.Post(() => _ = RefreshRemarksAsync());
                 break;
@@ -605,6 +610,7 @@ internal sealed class MainWindowView : Grid
                 _ = LoadHistoryAsync(chat);
         };
         chatPage.LoadOlderRequested += chat => _ = LoadOlderAsync(chat);
+        chatPage.MeetingRequested += chat => _ = OpenMeetingAsync(chat);
         chatPage.LoadLatestRequested += chat => _ = LoadHistoryAsync(chat, returnToLatest: true);
         chatPage.JumpToMessageRequested += (chat, id) => _ = JumpToMessageAsync(chat, id);
         chatPage.SendRequested += (chat, text) => _ = SendAsync(chat, text);

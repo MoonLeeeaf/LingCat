@@ -3,6 +3,7 @@
   <ItemGroup>
     <PackageReference Include="Aprillz.MewUI.Skia" Version="0.22.1" />
     <ProjectReference Include="../LingCat.LiveKit.Media/LingCat.LiveKit.Media.csproj" />
+    <ProjectReference Include="../LingCat.LiveKit.Rtc/LingCat.LiveKit.Rtc.csproj" />
     <ProjectReference Include="../../mewui_material/src/MewUI.Material/MewUI.Material.csproj" />
   </ItemGroup>
 </Project>

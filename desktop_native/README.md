@@ -22,6 +22,12 @@ Linux 版在启动时读取 KDE Plasma、GNOME、Cinnamon、MATE 或 Xfce 的界
 
 Linux 上聊天消息的文字和图片复制使用 GTK 3 的 X11 剪贴板接口（Wayland 桌面下通过 XWayland）。请确保系统安装 GTK 3 运行库。
 
+## 对话会议
+
+点击对话顶部的「会议」：有进行中的会议时直接加入，否则发起会议。桌面客户端用当前登录会话向 LingCat 后端获取短期 LiveKit 凭证，不需要手填地址或 JWT。麦克风、扬声器、摄像头和屏幕共享均需手动开启。关闭会议窗口只离开会议；发起人可以使用「结束会议」结束整场会议。
+
+发布时请保留 LiveKit FFI 和 SkiaSharp 原生库，以及 Linux 屏幕采集助手 `screencast-linux.py`。音频、摄像头和 Linux 屏幕共享的运行时依赖见 [LiveKit 说明](../livekit_mewui/README.md)。
+
 Windows、支持 StatusNotifierItem 的 Linux 桌面和 macOS 支持托盘图标（macOS 上位于菜单栏）。单击图标切换窗口显隐；关闭主窗口会隐藏窗口并保持运行。右键菜单中的「退出程序」会结束进程，macOS 也可用 Control + 单击打开菜单。Windows 发布时请保留 NotificationIcon.NET 的原生库。
 
 新消息使用 Notify.NET 的平台后端发送系统通知。自己发的消息和前台正在查看的会话不提醒；群聊仅提醒提及自己或回复自己的消息。点击通知可打开对应会话。Linux 需要 `libnotify` 和桌面的通知服务；macOS 需要系统通知权限，建议以 `.app` 包分发。Windows 直接从发布目录加载 Notify.NET 提供的 `WinToastWrapper.dll`，请随程序一起分发该文件。

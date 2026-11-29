@@ -109,11 +109,12 @@ void ApplyMaterialTheme(MaterialTheme theme)
     root.ApplyTheme(theme);
 }
 
+Task sessionRelease = Task.CompletedTask;
 window.Closed += () =>
 {
     ChatClipboard.Stop();
     MaterialThemeManager.Changed -= ApplyMaterialTheme;
-    _ = root.DisposeSessionAsync();
+    sessionRelease = root.DisposeSessionAsync().AsTask();
 };
 
 var application = Application.Create()
@@ -134,3 +135,4 @@ application
         tray.Start();
     })
     .Run(window);
+await sessionRelease.ConfigureAwait(false);

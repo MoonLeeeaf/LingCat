@@ -2,7 +2,6 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aprillz.MewUI" Version="0.22.1" />
-    <ProjectReference Include="../LingCat.LiveKit.Rtc/LingCat.LiveKit.Rtc.csproj" />
     <ProjectReference Include="../LingCat.LiveKit.MewUI/LingCat.LiveKit.MewUI.csproj" />
   </ItemGroup>
 </Project>

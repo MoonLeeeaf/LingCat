@@ -22,6 +22,7 @@ internal sealed class ChatPageView
     private readonly Button _latest;
     private readonly Button _older;
     private readonly Button _info;
+    private readonly Button _meeting;
     private readonly AuthSession _auth;
     private readonly ChatService _chatService;
     private readonly List<(SimpleSvgSource Source, Button Button)> _icons = [];
@@ -71,6 +72,10 @@ internal sealed class ChatPageView
         {
             if (_chat is { } chat) ChatProfileRequested?.Invoke(chat);
         });
+        _meeting = new TextButton().Content("会议").OnClick(() =>
+        {
+            if (_chat is { } chat) MeetingRequested?.Invoke(chat);
+        });
 
         Root = new MaterialSurface
         {
@@ -89,6 +94,7 @@ internal sealed class ChatPageView
     public MaterialSurface Root { get; }
     public event Action<ChatSummary, string>? SendRequested;
     public event Action<ChatSummary>? ChatProfileRequested;
+    public event Action<ChatSummary>? MeetingRequested;
     public event Action<string>? UserProfileRequested;
     public event Action<string>? ChatMentionRequested;
     public event Action<ChatSummary>? LoadOlderRequested;
@@ -145,9 +151,10 @@ internal sealed class ChatPageView
         RenderMessages(_requestedOffset ?? (DistanceFromBottom <= FollowThreshold ? double.MaxValue : _scroll.VerticalOffset));
     }
 
-    private Grid BuildHeader() => new Grid().Columns("*,Auto").MinHeight(56).Padding(16, 4, 8, 4).Children(
+    private Grid BuildHeader() => new Grid().Columns("*,Auto,Auto").MinHeight(56).Padding(16, 4, 8, 4).Children(
         _title.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 0),
-        _info.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 1));
+        _meeting.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 1),
+        _info.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 2));
 
     private StackPanel BuildComposer()
     {
@@ -191,7 +198,7 @@ internal sealed class ChatPageView
     private void UpdateAppearance()
     {
         _title.Text = _chat is { } chat ? _auth.Profiles.ChatTitle(chat) : "选择一个对话";
-        _editor.IsEnabled = _info.IsEnabled = _chat is not null;
+        _editor.IsEnabled = _info.IsEnabled = _meeting.IsEnabled = _chat is not null;
         var error = _chat?.SendError ?? _chat?.HistoryError;
         _status.Text = error ?? (_chat?.Sending == true ? "正在发送…" : string.Empty);
         _status.IsVisible = _status.Text.Length != 0;

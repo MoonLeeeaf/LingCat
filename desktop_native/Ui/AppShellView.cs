@@ -67,6 +67,7 @@ internal sealed class AppShellView : Grid
     {
         _closed = true;
         _mainView?.Stop();
+        if (_mainView is { } main) await main.MeetingRelease.ConfigureAwait(false);
         if (_auth is null) return;
 
         var auth = _auth;

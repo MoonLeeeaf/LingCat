@@ -7,7 +7,7 @@ dotnet build livekit_mewui/LingCat.LiveKit.slnx -c Release
 dotnet run --project livekit_mewui/LingCat.LiveKit.Demo -c Release
 ```
 
-填入 LiveKit `wss://` 地址和后端签发的短期 JWT，然后加入一个已有视频发布者的房间。仅允许对本机回环地址使用 `ws://`。JWT 输入为密码框，不写入配置、不打印到日志。`ITokenProvider` 在每次加入时提供凭证；Demo 使用手动输入，未来 LingCat 接入可参照 Web `MeetingManager.ts`，由后端 `MeetingApi.GetMeetingToken` 提供地址与令牌，并在适配层解析 `same-origin`。SDK 处理连接期间的重连；人工重新加入可提供新的 JWT。
+填入 LiveKit `wss://` 地址和后端签发的短期 JWT，然后加入一个已有视频发布者的房间。仅允许对本机回环地址使用 `ws://`。JWT 输入为密码框，不写入配置、不打印到日志。`ITokenProvider` 在每次加入时提供凭证；独立 Demo 使用手动输入，[LingCat Desktop](../desktop_native/README.md) 通过后端获取凭证，并把 `same-origin` 解析为当前聊天服务器的 WebSocket 源。SDK 处理连接期间的重连；手动重新加入可获取新的 JWT。
 
 ## 项目与实现
 
@@ -49,7 +49,7 @@ Linux 需要支持 [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/doc
 
 - 核对 [MewUI v0.22.1](https://github.com/aprillz/MewUI/tree/v0.22.1) 的 `SkiaCanvasView.cs`、Dispatcher、窗口 API 和 [MewUI 文档](https://mewui.aprillz.net/docs/)。`PaintSurface` 的签名是 `Action<SKCanvas, SKImageInfo>`。Direct2D、MewVG Win32/X11/macOS 有各自的 GPU interop；GDI interop 是 Windows 专用。本 Demo 使用 Skia CPU 光栅读取和 MewUI 后端上传，没有启用 GPU interop，也没有假设 LiveKit 能导出 D3D/Vulkan/Metal 纹理。
 - 核对 [Livekit.Rtc.Dotnet 0.1.8 对应源码](https://github.com/pabloFuente/livekit-server-sdk-dotnet/tree/66f42071f151a5deb615085ca62150a0e2e9fa91/LivekitRtc) 的 `VideoStream`、`VideoFrame`、`Room`、`AudioFrame`，以及仓库的 `PublishMedia` / `ReceiveMedia` 示例。`VideoStream` 支持异步枚举和有界队列；通过明确请求 BGRA，让 SDK 在 FFI 层处理源视频的多平面格式和 stride。SDK 会复制一份托管像素数组并释放原生缓冲，应用保留该数组，不再复制一份。`GetPlane()` 会新分配并复制平面，当前渲染路径不调用它。丢帧计数只覆盖应用队列；SDK 自身队列中的丢帧不可见。
-- NuGet 自带各 RID 的 LiveKit FFI 原生库；Skia 包带对应的原生资源。发布包需保留这些文件。当前验证的是普通 .NET 构建，没有验证 Native AOT。
+- NuGet 自带各 RID 的 LiveKit FFI 原生库；Skia 包带对应的原生资源。发布包需保留这些文件。LingCat Desktop 已通过 Linux x64 Native AOT 发布构建；Windows 与 macOS 发布和实机运行仍待验证。
 - 音频的 AEC、热插拔自动恢复及长时稳定性尚未验证。屏幕采集目前仅接入 Linux 桌面门户，没有绕过门户的 X11 抓屏路径。
 
 ## 验证

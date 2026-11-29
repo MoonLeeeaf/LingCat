@@ -23,6 +23,7 @@
 
     <ProjectReference Include="..\client_protocol_csharp\LingCat.ClientProtocol.csproj" />
     <ProjectReference Include="..\mewui_material\src\MewUI.Material\MewUI.Material.csproj" />
+    <ProjectReference Include="..\livekit_mewui\LingCat.LiveKit.MewUI\LingCat.LiveKit.MewUI.csproj" />
   </ItemGroup>
 
 </Project>
