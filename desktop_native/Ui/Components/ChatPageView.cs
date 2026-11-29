@@ -77,7 +77,7 @@ internal sealed partial class ChatPageView
         {
             if (_chat is { } chat) ChatProfileRequested?.Invoke(chat);
         });
-        _meeting = new TextButton().Content("会议").OnClick(() =>
+        _meeting = Icon("ic_call.svg", "会议").OnClick(() =>
         {
             if (_chat is { } chat) MeetingRequested?.Invoke(chat);
         });
