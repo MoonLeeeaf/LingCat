@@ -216,13 +216,15 @@ internal sealed class LoginView
 
         try
         {
+            Task<bool> ConfirmTrust(ServerTrustPrompt prompt) => TrustServerDialog.ConfirmAsync(Root, prompt);
             var session = _isRegister
                 ? await AuthService.RegisterAsync(
                     server,
                     account,
                     _nicknameBox.Text?.Trim() ?? string.Empty,
-                    password)
-                : await AuthService.LoginAsync(server, account, password);
+                    password,
+                    ConfirmTrust)
+                : await AuthService.LoginAsync(server, account, password, ConfirmTrust);
 
             UiThread.Post(() =>
             {

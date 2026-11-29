@@ -51,12 +51,22 @@ internal sealed class SessionStore
         }
     }
 
-    public void TrustServer(string server, string publicKeyHex)
+    public bool TryTrustServer(string server, string? expected, string publicKeyHex)
     {
         lock (_lock)
         {
-            _data.ServerPublicKeys[server] = publicKeyHex.ToLowerInvariant();
-            Save();
+            _data.ServerPublicKeys.TryGetValue(server, out var current);
+            if (string.Equals(current, publicKeyHex, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.Equals(current, expected, StringComparison.OrdinalIgnoreCase)) return false;
+            _data.ServerPublicKeys[server] = publicKeyHex;
+            try { WriteStore(); }
+            catch
+            {
+                if (current is null) _data.ServerPublicKeys.Remove(server);
+                else _data.ServerPublicKeys[server] = current;
+                throw;
+            }
+            return true;
         }
     }
 
@@ -152,19 +162,27 @@ internal sealed class SessionStore
 
     private void Save()
     {
-        try
-        {
-            var directory = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(_data, SessionStoreJsonContext.Default.StoreData));
-        }
+        try { WriteStore(); }
         catch
         {
             // 本地存储失败不应阻断登录流程。
+        }
+    }
+
+    private void WriteStore()
+    {
+        var path = FilePath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(_data, SessionStoreJsonContext.Default.StoreData));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 }

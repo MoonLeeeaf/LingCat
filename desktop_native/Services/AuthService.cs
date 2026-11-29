@@ -5,6 +5,7 @@ using LingCat.ClientProtocol.Client;
 namespace LingCat_Desktop.Services;
 
 internal sealed record ServerConfig(string? PublicKey);
+internal sealed record ServerTrustPrompt(string Server, string PublicKey, string? PreviousPublicKey);
 
 internal sealed class AuthSession : IAsyncDisposable
 {
@@ -33,14 +34,14 @@ internal static class AuthService
         string rawServer,
         string account,
         string password,
+        Func<ServerTrustPrompt, Task<bool>> confirmTrust,
         CancellationToken cancellationToken = default)
     {
-        var (server, publicKey) = await ResolveServerAsync(rawServer, cancellationToken).ConfigureAwait(false);
-        var client = CreateClient(server, publicKey);
+        var server = ServerAddress.Normalize(rawServer);
+        var client = await ConnectTrustedAsync(server, confirmTrust, cancellationToken).ConfigureAwait(false);
 
         try
         {
-            await ConnectAsync(client, cancellationToken).ConfigureAwait(false);
             var token = await UserApi.LoginAsync(
                 client,
                 new UserApi.LoginOptions(account, password)).ConfigureAwait(false);
@@ -60,14 +61,14 @@ internal static class AuthService
         string username,
         string nickname,
         string password,
+        Func<ServerTrustPrompt, Task<bool>> confirmTrust,
         CancellationToken cancellationToken = default)
     {
-        var (server, publicKey) = await ResolveServerAsync(rawServer, cancellationToken).ConfigureAwait(false);
-        var client = CreateClient(server, publicKey);
+        var server = ServerAddress.Normalize(rawServer);
+        var client = await ConnectTrustedAsync(server, confirmTrust, cancellationToken).ConfigureAwait(false);
 
         try
         {
-            await ConnectAsync(client, cancellationToken).ConfigureAwait(false);
 
             var trimmedUsername = string.IsNullOrWhiteSpace(username) ? null : username.Trim();
             await UserApi.RegisterAsync(client, new UserApi.RegisterOptions(
@@ -92,16 +93,12 @@ internal static class AuthService
 
     public static async Task<AuthSession> RestoreAsync(
         StoredSession stored,
+        Func<ServerTrustPrompt, Task<bool>> confirmTrust,
         CancellationToken cancellationToken = default)
     {
-        var publicKeyHex = SessionStore.Instance.GetTrustedPublicKey(stored.Server)
-            ?? throw new InvalidOperationException("本地没有该服务端的公钥记录，请重新登录");
-
-        var client = CreateClient(stored.Server, Convert.FromHexString(publicKeyHex));
+        var client = await ConnectTrustedAsync(stored.Server, confirmTrust, cancellationToken, preferPinned: true).ConfigureAwait(false);
         try
         {
-            await ConnectAsync(client, cancellationToken).ConfigureAwait(false);
-
             var connectionSessionId = NewConnectionSessionId();
             var authorizedGeneration = client.ReconnectCount;
             await UserApi.AuthorizeAsync(client, new UserApi.AuthorizeOptions(
@@ -170,11 +167,19 @@ internal static class AuthService
         };
     }
 
-    private static async Task<(string Server, byte[] PublicKey)> ResolveServerAsync(
-        string rawServer,
-        CancellationToken cancellationToken)
+    private sealed class ServerKeyMismatchException() : IOException("服务端握手公钥与预期不一致，已阻止连接。");
+
+    private static async Task<LingCatClient> ConnectTrustedAsync(string server,
+        Func<ServerTrustPrompt, Task<bool>> confirmTrust, CancellationToken cancellationToken, bool preferPinned = false)
     {
-        var server = ServerAddress.Normalize(rawServer);
+        var store = SessionStore.Instance;
+        var known = store.GetTrustedPublicKey(server);
+        if (preferPinned && known is not null)
+        {
+            try { return await ConnectWithKeyAsync(server, known, cancellationToken).ConfigureAwait(false); }
+            catch (ServerKeyMismatchException) { /* Fetch the new key for explicit confirmation. */ }
+        }
+
         var config = await FetchConfigAsync(server, cancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(config.PublicKey))
@@ -183,21 +188,29 @@ internal static class AuthService
         }
 
         var publicKeyHex = config.PublicKey.Trim().ToLowerInvariant();
-        _ = Convert.FromHexString(publicKeyHex);
+        if (publicKeyHex.Length != 64 || !publicKeyHex.All(Uri.IsHexDigit))
+            throw new InvalidDataException("服务端返回的 Ed25519 公钥格式无效。");
+        bool changed = !string.Equals(known, publicKeyHex, StringComparison.OrdinalIgnoreCase);
+        if (changed && !await confirmTrust(new(server, publicKeyHex, known)).ConfigureAwait(false))
+            throw new InvalidOperationException("未信任服务端公钥，连接已取消。");
 
-        var known = SessionStore.Instance.GetTrustedPublicKey(server);
-        if (known is null)
+        var client = await ConnectWithKeyAsync(server, publicKeyHex, cancellationToken).ConfigureAwait(false);
+        try
         {
-            // 首次连接采用 TOFU：信任并保存服务端公钥。
-            SessionStore.Instance.TrustServer(server, publicKeyHex);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!store.TryTrustServer(server, known, publicKeyHex))
+                throw new InvalidOperationException("连接期间本地公钥记录已改变，请重试。");
+            return client;
         }
-        else if (!string.Equals(known, publicKeyHex, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                "服务端公钥与本地记录不一致，已阻止连接。请确认服务端是否被替换。");
-        }
+        catch { await client.DisposeAsync().ConfigureAwait(false); throw; }
+    }
 
-        return (server, Convert.FromHexString(publicKeyHex));
+    private static async Task<LingCatClient> ConnectWithKeyAsync(string server, string key, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var client = CreateClient(server, Convert.FromHexString(key));
+        try { await ConnectAsync(client, token).ConfigureAwait(false); return client; }
+        catch { await client.DisposeAsync().ConfigureAwait(false); throw; }
     }
 
     private static async Task<ServerConfig> FetchConfigAsync(
@@ -271,7 +284,8 @@ internal static class AuthService
 
         void OnHandshakeFailed(string reason)
         {
-            completion.TrySetException(new IOException($"连接失败：{reason}"));
+            completion.TrySetException(reason == "server_public_key_mismatch"
+                ? new ServerKeyMismatchException() : new IOException($"连接失败：{reason}"));
         }
 
         using var subscription = client.SubscribeConnectionState(OnStateChanged);

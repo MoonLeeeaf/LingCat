@@ -78,7 +78,7 @@ internal sealed class AppShellView : Grid
     {
         try
         {
-            var auth = await AuthService.RestoreAsync(stored).ConfigureAwait(false);
+            var auth = await AuthService.RestoreAsync(stored, ConfirmTrustAsync).ConfigureAwait(false);
             UiThread.Post(() => ShowMain(auth));
         }
         catch (Exception ex)
@@ -176,7 +176,7 @@ internal sealed class AppShellView : Grid
     {
         try
         {
-            var auth = await AuthService.RestoreAsync(stored).ConfigureAwait(false);
+            var auth = await AuthService.RestoreAsync(stored, ConfirmTrustAsync).ConfigureAwait(false);
             UiThread.Post(() => ShowMain(auth));
         }
         catch (Exception ex)
@@ -196,6 +196,8 @@ internal sealed class AppShellView : Grid
         _state = ShellState.Loading;
         Rebuild();
     }
+
+    private Task<bool> ConfirmTrustAsync(ServerTrustPrompt prompt) => TrustServerDialog.ConfirmAsync(this, prompt);
 
     private void RestoreSavedAccount(StoredSession session)
     {
