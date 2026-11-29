@@ -27,27 +27,27 @@ internal static class UserProfileDialog
 
             if (isMe)
             {
-                dialog.Action("更换头像", "ic_person.svg", () =>
-                {
-                    var path = FileDialog.OpenFile(new OpenFileDialogOptions
-                    {
-                        Owner = dialog.Window, Title = "选择头像",
-                        Filters = [new FileFilter("图片", AvatarUpload.FilePatterns)],
-                    });
-                    if (path is null) return;
-                    dialog.Run("正在上传头像…", "更换头像失败", () => AvatarUpload.UpdateAsync(auth, path), updated =>
-                    {
-                        profileChanged(updated);
-                        Render(updated);
-                        dialog.SetStatus("头像已更新");
-                    });
-                });
                 dialog.Action("编辑资料", "ic_edit.svg", () =>
                 {
                     var editor = new ProfileDialog("编辑资料");
                     var nickname = new OutlinedTextField { Label = "昵称", Text = user.Nickname };
                     var username = new OutlinedTextField { Label = "用户名", Text = user.Username ?? string.Empty };
                     var description = new OutlinedTextField { Label = "简介", Text = user.Description ?? string.Empty };
+                    editor.Action("更换头像", "ic_person.svg", () =>
+                    {
+                        var path = FileDialog.OpenFile(new OpenFileDialogOptions
+                        {
+                            Owner = editor.Window, Title = "选择头像",
+                            Filters = [new FileFilter("图片", AvatarUpload.FilePatterns)],
+                        });
+                        if (path is null) return;
+                        editor.Run("正在上传头像…", "更换头像失败", () => AvatarUpload.UpdateAsync(auth, path), updated =>
+                        {
+                            profileChanged(updated);
+                            Render(updated);
+                            editor.SetStatus("头像已更新");
+                        });
+                    });
                     editor.Add(nickname);
                     editor.Add(username);
                     editor.Add(description);
