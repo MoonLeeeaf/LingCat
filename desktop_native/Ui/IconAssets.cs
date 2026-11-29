@@ -6,7 +6,7 @@ using Aprillz.MewUI.Resources;
 namespace LingCat_Desktop.Ui;
 
 /// <summary>
-/// 图标资源加载。当前使用 Assets 下的占位 SVG，后续替换同名文件即可。
+/// 加载 Assets 下内嵌的 Material Icons SVG 并应用主题颜色。
 /// </summary>
 internal static class IconAssets
 {
