@@ -19,7 +19,7 @@ internal sealed class UserAvatar
     private static readonly ConditionalWeakTable<AuthSession, RecentRequests<ImageSource>> Caches = new();
 
     private readonly double _size;
-    private IImageSource _source = DefaultSource.Value;
+    private ImageSource _source = DefaultSource.Value;
 
     public UserAvatar(User user, AuthSession auth, double size)
         : this(user.AvatarFileHash, auth, size)
@@ -50,14 +50,18 @@ internal sealed class UserAvatar
 
     public void ShowPreview(Window owner)
     {
+        var preview = new ZoomableImagePreview(_source);
         var window = new Window
         {
-            Title = "头像", StartupLocation = WindowStartupLocation.CenterOwner, Padding = Thickness.Zero,
-            Content = new Image().Source(_source).StretchMode(Stretch.Uniform),
+            Title = "头像", StartupLocation = WindowStartupLocation.CenterScreen, Padding = Thickness.Zero,
+            Content = new Grid().Rows("*,Auto").Children(
+                preview.Viewport.GridPosition(0, 0),
+                preview.Controls.HorizontalAlignment(HorizontalAlignment.Center).GridPosition(1, 0)),
         };
         window.Resizable(480, 480, 240, 240, 900, 900);
         window.PreviewKeyDown += e => { if (e.Key == Key.Escape) { e.Handled = true; window.Close(); } };
-        window.ShowDialog(owner);
+        window.Icon = owner.Icon;
+        window.Show();
     }
 
     private async Task LoadAvatarAsync(string? hash, Task<User>? profile, AuthSession auth)

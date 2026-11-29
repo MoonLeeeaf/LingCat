@@ -20,6 +20,8 @@ Linux 版在启动时读取 KDE Plasma、GNOME、Cinnamon、MATE 或 Xfce 的界
 
 头像支持 WebP 和 GIF；动图显示第一帧。发布时请保留输出目录中的 SkiaSharp 原生库。
 
+Linux 上聊天消息的文字和图片复制使用 GTK 3 的 X11 剪贴板接口（Wayland 桌面下通过 XWayland）。请确保系统安装 GTK 3 运行库。
+
 Windows、支持 StatusNotifierItem 的 Linux 桌面和 macOS 支持托盘图标（macOS 上位于菜单栏）。单击图标切换窗口显隐；关闭主窗口会隐藏窗口并保持运行。右键菜单中的「退出程序」会结束进程，macOS 也可用 Control + 单击打开菜单。Windows 发布时请保留 NotificationIcon.NET 的原生库。
 
 新消息使用 Notify.NET 的平台后端发送系统通知。自己发的消息和前台正在查看的会话不提醒；群聊仅提醒提及自己或回复自己的消息。点击通知可打开对应会话。Linux 需要 `libnotify` 和桌面的通知服务；macOS 需要系统通知权限，建议以 `.app` 包分发。Windows 直接从发布目录加载 Notify.NET 提供的 `WinToastWrapper.dll`，请随程序一起分发该文件。

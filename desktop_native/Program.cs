@@ -45,6 +45,11 @@ void startUp()
 }
 
 var commandArgs = Environment.GetCommandLineArgs();
+if (OperatingSystem.IsLinux() && commandArgs.Length == 3 && commandArgs[1] == "--clipboard-owner")
+{
+    Environment.ExitCode = ChatClipboard.RunLinuxOwner(commandArgs[2]);
+    return;
+}
 DesktopNotifications.DebugEnabled = commandArgs.Contains("--debug-notifications");
 if (commandArgs.Contains("--test-notification") && OperatingSystem.IsLinux())
 {
@@ -106,13 +111,15 @@ void ApplyMaterialTheme(MaterialTheme theme)
 
 window.Closed += () =>
 {
+    ChatClipboard.Stop();
     MaterialThemeManager.Changed -= ApplyMaterialTheme;
     _ = root.DisposeSessionAsync();
 };
 
 var application = Application.Create()
     .UseTheme(themeMode)
-    .UseAccent(UiTheme.Accent);
+    .UseAccent(UiTheme.Accent)
+    .WithShutdownMode(ShutdownMode.OnMainWindowClose);
 
 if (LinuxDesktopFont.GetFamily() is { } fontFamily)
     application.UseMetrics(ThemeMetrics.Default with { FontFamily = fontFamily });

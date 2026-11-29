@@ -247,12 +247,13 @@ internal sealed class ChatPageView
                 _messages.Add(new Label().Text(message.Time).FontSize(UiTheme.Type.BodySmall.FontSize)
                     .Foreground(UiTheme.TextMuted).Margin(0, 12, 0, 6).HorizontalAlignment(HorizontalAlignment.Center));
 
-            UIElement row = message.IsSystem
+            FrameworkElement row = message.IsSystem
                 ? new Border().Child(richContent.Build(message))
                     .Padding(10, 4).CornerRadius(10).Background(UiTheme.BubbleSystem)
                     .HorizontalAlignment(HorizontalAlignment.Center)
                 : BuildMessage(message, richContent, showTime || previous is not { IsSystem: false } ||
                     previous.IsMine != message.IsMine || previous.Sender != message.Sender);
+            if (message.IsSystem) AttachMessageMenu(row, message);
             _messageRows[message.Id] = row;
             _messages.Add(row);
             previous = message;
@@ -291,25 +292,37 @@ internal sealed class ChatPageView
 
         var body = richContent.Build(message);
         var bubble = new MaterialSurface { Variant = MaterialSurfaceVariant.ElevatedCard, Content = body }
-            .Padding(12, 8).HorizontalAlignment(side)
+            .Padding(message.Entities.Any(entity => entity.Type == "attachment") ? new Thickness(4) : new Thickness(12, 8))
+            .HorizontalAlignment(side)
             .Margin(message.IsMine ? 0 : 48, 0, message.IsMine ? 48 : 0, 0)
             .ToolTip(message.Time);
+        AttachMessageMenu(bubble, message);
+        row.Add(bubble.GridPosition(showSender ? 1 : 0, column));
+        return row;
+    }
+
+    private void AttachMessageMenu(FrameworkElement bubble, ChatMessage message)
+    {
         var copy = new Command("chat.copy-message", "复制消息");
-        bubble.Commands.Register(copy, () => { Application.Current.PlatformServices.Clipboard?.TrySetText(
-            message.Entities.Any(entity => entity.Type == "e2e") ? "[加密消息]" : message.Text); });
+        bubble.Commands.Register(copy, () =>
+        {
+            var text = message.Entities.Any(entity => entity.Type == "e2e") ? "[加密消息]" : message.Text;
+            if (bubble.FindVisualRoot() is Window owner)
+                owner.ShowToast(ChatClipboard.CopyText(text) ? "已复制消息" : "无法访问系统剪贴板");
+        });
         var reply = new Command("chat.reply-message", "回复消息");
         var chatAtRender = _chat;
-        bubble.Commands.Register(reply, () =>
+        bubble.Commands.Register(reply, () => Application.Current?.Dispatcher?.BeginInvoke(() =>
         {
             if (chatAtRender is null || !ReferenceEquals(_chat, chatAtRender)) return;
             var prefix = FormattableString.Invariant($"[reply:{message.Id}]");
             _editor.Text = prefix + _editor.Text;
             _editor.Focus();
             _editor.CaretPosition = _editor.Text.Length;
-        });
-        bubble.ContextMenu(new ContextMenu().Item(reply).Item(copy));
-        row.Add(bubble.GridPosition(showSender ? 1 : 0, column));
-        return row;
+        }));
+        var menu = new ContextMenu().Item(reply).Item(copy);
+        menu.SetCommandTarget(CommandTarget.From(bubble));
+        bubble.ContextMenu(menu);
     }
 
     private async Task SetSenderNameAsync(Label label, Task<User> profile)

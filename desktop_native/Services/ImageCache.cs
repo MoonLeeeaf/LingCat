@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Net.Http.Headers;
+using Aprillz.MewUI.Resources;
 using LingCat.ClientProtocol.Client;
 
 namespace LingCat_Desktop.Services;
@@ -10,6 +12,29 @@ internal static class ImageCache
     private const int MaxEntryBytes = 32 * 1024 * 1024;
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private static readonly SemaphoreSlim WriteLock = new(1);
+
+    public static async Task<bool> IsRemoteImageAsync(AuthSession auth, string hash)
+    {
+        var token = await FileApi.RequestAccessUploadFileTokenAsync(auth.Client, new(auth.Stored.Token)).ConfigureAwait(false);
+        var url = auth.Client.GetFileUrlByHashAndToken(hash, Uri.EscapeDataString(token));
+        using var request = new HttpRequestMessage(HttpMethod.Head, url);
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return false;
+        var mime = response.Content.Headers.ContentType?.MediaType;
+        if (mime?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true) return true;
+        if (mime is not (null or "application/octet-stream")) return false;
+
+        // A generic MIME type and missing extension do not rule out a WebP or another image.
+        using var probe = new HttpRequestMessage(HttpMethod.Get, url);
+        probe.Headers.Range = new RangeHeaderValue(0, 63);
+        using var partial = await Http.SendAsync(probe, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        if (!partial.IsSuccessStatusCode) return false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var stream = await partial.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        var header = new byte[64];
+        int count = await stream.ReadAtLeastAsync(header, header.Length, false, timeout.Token).ConfigureAwait(false);
+        return ImageDecoders.DetectFormatId(header.AsSpan(0, count)) is not null;
+    }
 
     public static Task<byte[]> GetAsync(AuthSession auth, string hash) =>
         GetOrFetchAsync(auth.Stored.Server, auth.User.Id, hash, async () =>

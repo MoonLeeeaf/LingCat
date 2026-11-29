@@ -90,7 +90,7 @@ internal sealed class RichMessageContent(AuthSession auth, ChatService service, 
             if (hash is null || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) return Plain("[无效附件]", UiTheme.TextMuted);
             string name = ReadString(root, "name") ?? "附件";
             bool sticker = ReadString(root, "kind") == "sticker";
-            var extension = Path.GetExtension(name).ToLowerInvariant();
+            var extension = Path.GetExtension(name.Trim()).ToLowerInvariant();
             bool image = sticker || extension is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".bmp" or ".ico" ||
                 ReadString(root, "mime")?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;
             return new MessageAttachmentView(auth, hash, name, image, sticker).Root;
