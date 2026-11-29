@@ -26,6 +26,7 @@ internal sealed class ChatListPane
     private string? _selectedChatId;
     private string? _status;
     private Label? _statusLabel;
+    private double _textScale = MewUI.Material.Themes.MaterialThemeManager.TextScale;
 
     private readonly AuthSession _auth;
 
@@ -109,6 +110,12 @@ internal sealed class ChatListPane
 
     public void ApplyTheme()
     {
+        var scale = MewUI.Material.Themes.MaterialThemeManager.TextScale;
+        if (scale != _textScale)
+        {
+            _textScale = scale;
+            RefreshList();
+        }
         UpdateSelection();
         if (_statusLabel != null) _statusLabel.Foreground = UiTheme.TextMuted;
     }
@@ -151,7 +158,7 @@ internal sealed class ChatListPane
                 .Padding(20)
                 .Child(_statusLabel = new Label()
                     .Text(_status ?? (_scope == ChatListScope.Favourites ? "暂无收藏对话" : "暂无匹配的对话"))
-                    .FontSize(12)
+                    .FontSize(UiTheme.Type.BodySmall.FontSize)
                     .TextWrapping(TextWrapping.Wrap)
                     .Foreground(UiTheme.TextMuted)
                     .HorizontalAlignment(HorizontalAlignment.Center)));

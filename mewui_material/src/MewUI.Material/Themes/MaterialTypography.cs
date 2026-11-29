@@ -65,6 +65,25 @@ public sealed record MaterialTypography
         LabelSmall = Style(11, FontWeight.Medium, 16, 0.5),
     };
 
+    public MaterialTypography Scale(double factor)
+    {
+        if (factor == 1) return this;
+        MaterialTextStyle Scaled(MaterialTextStyle style) => style with
+        {
+            FontSize = style.FontSize * factor,
+            LineHeight = style.LineHeight * factor,
+            LetterSpacing = style.LetterSpacing * factor,
+        };
+        return this with
+        {
+            DisplayLarge = Scaled(DisplayLarge), DisplayMedium = Scaled(DisplayMedium), DisplaySmall = Scaled(DisplaySmall),
+            HeadlineLarge = Scaled(HeadlineLarge), HeadlineMedium = Scaled(HeadlineMedium), HeadlineSmall = Scaled(HeadlineSmall),
+            TitleLarge = Scaled(TitleLarge), TitleMedium = Scaled(TitleMedium), TitleSmall = Scaled(TitleSmall),
+            BodyLarge = Scaled(BodyLarge), BodyMedium = Scaled(BodyMedium), BodySmall = Scaled(BodySmall),
+            LabelLarge = Scaled(LabelLarge), LabelMedium = Scaled(LabelMedium), LabelSmall = Scaled(LabelSmall),
+        };
+    }
+
     private static MaterialTextStyle Style(
         double size,
         FontWeight weight,

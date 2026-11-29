@@ -17,6 +17,7 @@ internal sealed class StoredSession
 internal sealed class StoreData
 {
     public int Version { get; set; } = 1;
+    public int TextScalePercent { get; set; } = 100;
     public string? ActiveSessionKey { get; set; }
     public Dictionary<string, StoredSession> Sessions { get; set; } = new();
     public Dictionary<string, string> ServerPublicKeys { get; set; } = new();
@@ -42,6 +43,21 @@ internal sealed class SessionStore
     }
 
     public static SessionStore Instance { get; } = new();
+
+    public int TextScalePercent
+    {
+        get { lock (_lock) return Math.Clamp(_data.TextScalePercent, 100, 200); }
+        set
+        {
+            lock (_lock)
+            {
+                value = Math.Clamp(value, 100, 200);
+                if (_data.TextScalePercent == value) return;
+                _data.TextScalePercent = value;
+                Save();
+            }
+        }
+    }
 
     public string? GetTrustedPublicKey(string server)
     {

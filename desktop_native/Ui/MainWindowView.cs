@@ -671,19 +671,41 @@ internal sealed partial class MainWindowView : Grid
         modes.SelectionChanged += index => MaterialThemeManager.SetMode(index switch { 1 => ThemeVariant.Light, 2 => ThemeVariant.Dark, _ => ThemeVariant.System });
         var motion = new MaterialCheckBox { Content = new Label().Text("减少动态效果"), IsChecked = !MaterialThemeManager.MotionEnabled };
         motion.CheckedChanged += value => MaterialThemeManager.SetMotionEnabled(value != true);
+        int percent = SessionStore.Instance.TextScalePercent;
+        var scale = new Slider { Maximum = 200, Minimum = 100, SmallChange = 1, LargeChange = 10, Value = percent };
+        var scaleLabel = new Label().Text($"文字缩放：{percent}%");
+        var heading = new Label().Text("外观设置");
+        var motionLabel = (Label)motion.Content!;
+        void UpdateTextSizes()
+        {
+            heading.FontSize = UiTheme.Type.HeadlineSmall.FontSize;
+            scaleLabel.FontSize = motionLabel.FontSize = UiTheme.Type.BodyMedium.FontSize;
+        }
+        UpdateTextSizes();
+        scale.ToolTip("文字缩放：100%–200%");
+        scale.ValueChanged += value =>
+        {
+            int next = (int)Math.Round(value);
+            if (percent == next) return;
+            percent = next;
+            scaleLabel.Text = $"文字缩放：{percent}%";
+            MaterialThemeManager.SetTextScale(percent / 100d);
+            UpdateTextSizes();
+        };
         dialog.PreviewKeyDown += e => { if (e.Key == Key.Escape) { e.Handled = true; dialog.Close(); } };
         dialog.Content = new MaterialSurface
         {
             Variant = MaterialSurfaceVariant.Dialog,
             CornerRadius = 0,
             Padding = new Thickness(24),
-            Content = new StackPanel().Spacing(12).Children(new Label().Text("外观设置").FontSize(UiTheme.Type.HeadlineSmall.FontSize), modes, motion),
+            Content = new ScrollViewer().VerticalScroll(ScrollMode.Auto).Content(new StackPanel().Spacing(12).Children(
+                heading, modes, motion, scaleLabel, scale)),
         };
         try
         {
             dialog.ShowDialog(owner);
         }
-        finally { _appearanceOpen = false; }
+        finally { SessionStore.Instance.TextScalePercent = percent; _appearanceOpen = false; }
     }
 
     private void ShowChatProfile(ChatSummary chat)

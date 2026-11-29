@@ -79,6 +79,7 @@ var themeMode = commandArgs.Any(a => a is "--light")
         ? ThemeVariant.Dark
         : ThemeVariant.System;
 MaterialThemeManager.Initialize(seed: UiTheme.Seed, mode: themeMode);
+MaterialThemeManager.SetTextScale(SessionStore.Instance.TextScalePercent / 100d);
 MaterialThemeManager.SetMotionEnabled(!commandArgs.Contains("--reduce-motion"));
 
 var assembly = Assembly.GetExecutingAssembly();

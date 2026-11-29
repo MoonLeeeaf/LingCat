@@ -16,6 +16,7 @@ public static class MaterialThemeManager
     private static WeakReference<Application>? _attached;
     private static bool _syncing;
     private static bool _motionEnabled = true;
+    private static double _textScale = 1;
     private static MaterialTheme _current = BuildTheme(false);
 
     /// <summary>Gets the active Material theme.</summary>
@@ -32,6 +33,16 @@ public static class MaterialThemeManager
 
     /// <summary>Whether Material animations are enabled.</summary>
     public static bool MotionEnabled => _motionEnabled;
+    public static double TextScale => _textScale;
+
+    public static void SetTextScale(double factor)
+    {
+        if (!double.IsFinite(factor) || factor <= 0) throw new ArgumentOutOfRangeException(nameof(factor));
+        if (_textScale == factor) return;
+        _textScale = factor;
+        _current = _current with { Typography = MaterialTypography.Default.Scale(factor) };
+        Changed?.Invoke(_current);
+    }
 
     /// <summary>Raised after the active Material theme changes.</summary>
     public static event Action<MaterialTheme>? Changed;
@@ -177,7 +188,7 @@ public static class MaterialThemeManager
             Name = isDark ? "Material Dark" : "Material Light",
             IsDark = isDark,
             Colors = ColorSchemeGenerator.Generate(_seed, isDark, _style),
-            Typography = MaterialTypography.Default,
+            Typography = MaterialTypography.Default.Scale(_textScale),
             Shapes = MaterialShapes.Default,
             Elevation = MaterialElevation.Default,
         };
