@@ -5,6 +5,7 @@ using LingCat.LiveKit.Core;
 using LingCat.LiveKit.MewUI;
 using LingCat_Desktop.Services;
 using MewUI.Material.Controls;
+using SkiaSharp;
 
 namespace LingCat_Desktop.Ui;
 
@@ -19,6 +20,17 @@ internal sealed partial class MainWindowView
     {
         if (_lifetime.IsCancellationRequested || _openingMeeting || FindVisualRoot() is not Window owner) return;
         if (_meetingWindow is { } existing) { existing.Activate(); return; }
+        try
+        {
+            // Probe the same native entry point as VideoView before starting a server-side meeting.
+            using var bitmap = new SKBitmap();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            Console.Error.WriteLine($"[会议] 无法加载 SkiaSharp：{ex.Message}");
+            owner.ShowToast("无法加载会议图形库。请从完整的 publish 目录启动 LingCat，并检查 SkiaSharp 原生库及其依赖。");
+            return;
+        }
         var title = _auth.Profiles.ChatTitle(chat);
         var client = _auth.Client;
         var accessToken = _auth.Stored.Token;
