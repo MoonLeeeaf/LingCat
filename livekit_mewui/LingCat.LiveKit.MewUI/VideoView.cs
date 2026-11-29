@@ -16,6 +16,7 @@ public sealed class VideoView : SkiaCanvasView
     private VideoFrameBuffer? _frame;
     private int _posted;
     private volatile bool _disposed;
+    private double _zoom = 1, _offsetX, _offsetY;
     public VideoFit Fit { get; set; }
     public bool Mirror { get; set; }
     public long Presented { get; private set; }
@@ -38,6 +39,7 @@ public sealed class VideoView : SkiaCanvasView
         _frame?.Dispose();
         _frame = null;
         LastPresentedFrame = null;
+        ResetZoom();
         if (queue is not null) queue.FrameAvailable += RequestPaint;
         InvalidateVisual();
         return true;
@@ -64,9 +66,35 @@ public sealed class VideoView : SkiaCanvasView
         }
         if (_frame is null) return;
         var started = Stopwatch.GetTimestamp();
-        if (!_renderer.Draw(canvas, area, _frame, Fit, Mirror)) return;
+        if (!_renderer.Draw(canvas, area, _frame, Fit, Mirror, (float)_zoom,
+            (float)(_offsetX * area.Width), (float)(_offsetY * area.Height))) return;
         LastRenderMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (next is not null) { Presented++; LastPresentedFrame = next.Info; FramePainted?.Invoke(next.Info); }
+    }
+
+    public void ResetZoom()
+    {
+        _zoom = 1;
+        _offsetX = _offsetY = 0;
+        InvalidateVisual();
+    }
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (e.Handled || _frame is null || e.Delta.Y == 0 || Bounds.Width <= 0 || Bounds.Height <= 0) return;
+        var zoom = Math.Clamp(_zoom * Math.Pow(1.2, e.Delta.Y), 1, 8);
+        if (zoom == _zoom) return;
+        var pointer = e.GetPosition(this);
+        var x = pointer.X / Bounds.Width - .5;
+        var y = pointer.Y / Bounds.Height - .5;
+        var ratio = zoom / _zoom;
+        var limit = (zoom - 1) / 2;
+        _offsetX = Math.Clamp(x - (x - _offsetX) * ratio, -limit, limit);
+        _offsetY = Math.Clamp(y - (y - _offsetY) * ratio, -limit, limit);
+        _zoom = zoom;
+        e.Handled = true;
+        InvalidateVisual();
     }
 
     protected override void OnDispose()
@@ -86,7 +114,8 @@ internal sealed class SkiaVideoRenderer : IDisposable
 {
     private readonly SKBitmap _bitmap = new();
 
-    public unsafe bool Draw(SKCanvas canvas, SKImageInfo area, VideoFrameBuffer frame, VideoFit fit, bool mirror)
+    public unsafe bool Draw(SKCanvas canvas, SKImageInfo area, VideoFrameBuffer frame, VideoFit fit, bool mirror,
+        float zoom, float offsetX, float offsetY)
     {
         var f = frame.Info;
         var info = new SKImageInfo(f.Width, f.Height, f.Format == PackedPixelFormat.Bgra ? SKColorType.Bgra8888 : SKColorType.Rgba8888,
@@ -105,8 +134,8 @@ internal sealed class SkiaVideoRenderer : IDisposable
             try
             {
                 canvas.ClipRect(new SKRect(0, 0, area.Width, area.Height));
-                canvas.Translate(area.Width / 2f, area.Height / 2f);
-                canvas.Scale(mirror ? -sx : sx, sy);
+                canvas.Translate(area.Width / 2f + offsetX, area.Height / 2f + offsetY);
+                canvas.Scale((mirror ? -sx : sx) * zoom, sy * zoom);
                 canvas.RotateDegrees(f.RotationDegrees);
                 canvas.DrawBitmap(_bitmap, -f.Width / 2f, -f.Height / 2f);
             }

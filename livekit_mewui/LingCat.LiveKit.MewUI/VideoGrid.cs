@@ -13,7 +13,23 @@ public sealed class VideoGrid : UniformGrid
         SizeChanged += _ => Reflow();
     }
 
-    public void Reflow() => Columns = Children.Count <= 1 || (ActualWidth > 0 && ActualWidth < 640) ? 1 : 2;
+    public void Reflow()
+    {
+        int count = Children.Count;
+        if (count <= 1 || ActualWidth <= 0 || ActualHeight <= 0) { Columns = 1; return; }
+        // Pick the grid that gives each 16:9 picture the most usable space.
+        int best = 1;
+        double bestWidth = 0;
+        for (int columns = 1; columns <= count; columns++)
+        {
+            int rows = (count + columns - 1) / columns;
+            double width = (ActualWidth - (columns - 1) * Spacing) / columns;
+            double height = (ActualHeight - (rows - 1) * Spacing) / rows;
+            double usableWidth = Math.Min(width, height * 16 / 9);
+            if (usableWidth > bestWidth) { best = columns; bestWidth = usableWidth; }
+        }
+        Columns = best;
+    }
 }
 
 public sealed class ParticipantTile : IDisposable

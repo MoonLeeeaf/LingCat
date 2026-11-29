@@ -52,39 +52,58 @@ public static class MeetingWindow
             var participants = new Label().Text("暂无远端参会者").TextTrimming(TextTrimming.CharacterEllipsis);
             var stats = new Label().Text("等待远端视频");
             var join = new FilledButton().Content("加入");
-            var leave = new TextButton().Content("离开");
+            var leave = new SvgIconButton("call_end", "挂断", tonal: true);
+            var close = new SvgIconButton("close", "关闭窗口");
             var end = new TextButton().Content("结束会议");
             end.IsVisible = endMeeting is not null;
             leave.IsEnabled = false;
             var grid = new VideoGrid();
-            var device = new OutlinedTextField
+            var strip = new StackPanel().Horizontal().Spacing(6);
+            var thumbnails = new ScrollViewer().HorizontalScroll(ScrollMode.Auto).VerticalScroll(ScrollMode.Disabled).Content(strip);
+            var overview = new SvgIconButton("grid", "返回网格");
+            var settings = new SvgIconButton("settings", "会议设置");
+            var fullscreen = new SvgIconButton("fullscreen", "全屏");
+            ParticipantTile? focused = null;
+            bool useGrid = false;
+            var displayed = new List<ParticipantTile>();
+            Button FocusButton(Func<ParticipantTile> tile) => new SvgIconButton("zoom_out_map", "放大画面").OnClick(() =>
             {
-                Label = "摄像头设备",
-                Text = Environment.GetEnvironmentVariable("LIVEKIT_CAMERA_DEVICE") ??
-                    (OperatingSystem.IsLinux() ? "/dev/video0" : OperatingSystem.IsMacOS() ? "0" : string.Empty),
-            };
-            var camera = new TextButton().Content("开启摄像头");
-            var screen = new TextButton().Content("共享屏幕");
+                focused = tile(); useGrid = false; Refresh();
+            });
+            string cameraDevice = Environment.GetEnvironmentVariable("LIVEKIT_CAMERA_DEVICE") ??
+                (OperatingSystem.IsLinux() ? "/dev/video0" : OperatingSystem.IsMacOS() ? "0" : string.Empty);
+            var camera = new SvgIconButton("camera_off", "开启摄像头");
+            var screen = new SvgIconButton("screen_share", "共享屏幕");
             screen.IsVisible = OperatingSystem.IsLinux();
-            var localScreen = new ParticipantTile(dispatcher, new StackPanel());
+            var screenFocus = new SvgIconButton("zoom_out_map", "放大共享画面");
+            var localScreen = new ParticipantTile(dispatcher, screenFocus);
             CancellationTokenSource? screenStart = null;
             bool screenStopping = false;
-            var micDevice = new ComboBox().Items(["默认麦克风"]).SelectedIndex(0);
-            var speakerDevice = new ComboBox().Items(["默认扬声器"]).SelectedIndex(0);
-            var mic = new TextButton().Content("开启麦克风");
-            var speaker = new TextButton().Content("开启声音");
-            var refreshDevices = new TextButton().Content("刷新音频设备");
-            var processMic = new MaterialCheckBox { Content = new Label().Text("降噪 / 自动增益") };
+            string? micDevice = null, speakerDevice = null;
+            var mic = new SvgIconButton("mic_off", "开启麦克风");
+            var speaker = new SvgIconButton("speaker_off", "开启声音");
+            var micOptions = new SvgIconButton("arrow_drop_up", "选择麦克风");
+            var speakerOptions = new SvgIconButton("arrow_drop_up", "选择扬声器");
+            micOptions.Width = micOptions.MinWidth = speakerOptions.Width = speakerOptions.MinWidth = 28;
+            var audioMenu = new ContextMenu { Placement = MenuPlacement.Above, MaxMenuHeight = 280 };
+            var chooseDevice = new Command("meeting.select-audio-device");
+            bool processMic = false;
+            Window? settingsDialog = null;
             var audioStatus = new Label().TextTrimming(TextTrimming.CharacterEllipsis);
             bool audioBusy = false;
-            var local = new ParticipantTile(dispatcher, new StackPanel());
+            var cameraFocus = new SvgIconButton("zoom_out_map", "放大摄像头");
+            var local = new ParticipantTile(dispatcher, cameraFocus);
             local.Video.Mirror = true;
             bool cameraBusy = false;
             var tiles = new Dictionary<string, (ParticipantTile Tile, Button Pause, Button Quality)>();
+            var placeholders = new Dictionary<string, ParticipantTile>();
             var waiting = new Label().Text("等待远端视频").HorizontalAlignment(HorizontalAlignment.Center).VerticalAlignment(VerticalAlignment.Center);
             bool busy = false;
             int refreshPending = 0;
             string? error = null;
+            window.Commands.Register<(bool Microphone, string? Name)>(chooseDevice, choice => SelectAudio(choice.Microphone, choice.Name));
+            screenFocus.Click += () => { focused = localScreen; useGrid = false; Refresh(); };
+            cameraFocus.Click += () => { focused = local; useGrid = false; Refresh(); };
 
             void Refresh()
             {
@@ -97,32 +116,29 @@ public static class MeetingWindow
                     _ => "已离开",
                 });
                 var people = room.Participants;
-                participants.Text = people.Count == 0 ? "暂无远端参会者" : string.Join(" · ", people.Select(p => p.DisplayName.Replace("_", "__")));
+                bool inRoom = room.State is MeetingState.Connected or MeetingState.Reconnecting;
+                participants.Text = inRoom ? $"{people.Count + 1} 人在会" : string.Empty;
                 var videos = room.Videos;
                 var preview = room.CameraPreview;
-                local.Update("本地摄像头", preview, "等待摄像头画面");
-                if (preview is not null && !grid.Children.Contains(local.Root)) grid.Add(local.Root);
-                if (preview is null && grid.Children.Contains(local.Root)) grid.Remove(local.Root);
-                camera.Content(preview is null ? "开启摄像头" : "关闭摄像头");
+                local.Update("我 · 摄像头", preview, "摄像头已关闭");
+                cameraFocus.IsVisible = preview is not null;
+                camera.Set(preview is null ? "camera_off" : "camera", preview is null ? "开启摄像头" : "关闭摄像头");
                 camera.IsEnabled = !busy && !cameraBusy && room.State == MeetingState.Connected;
-                device.IsEnabled = !busy && !cameraBusy && preview is null;
                 var screenPreview = room.ScreenPreview;
                 localScreen.Update("正在共享 · 本地预览", screenPreview, "等待共享画面");
-                if (screenPreview is not null && !grid.Children.Contains(localScreen.Root)) grid.Add(localScreen.Root);
-                if (screenPreview is null && grid.Children.Contains(localScreen.Root)) grid.Remove(localScreen.Root);
-                screen.Content(screenStart is not null ? "取消共享" : screenPreview is not null ? "停止共享" : "共享屏幕");
+                screen.Set(screenStart is not null || screenPreview is not null ? "stop_screen_share" : "screen_share",
+                    screenStart is not null ? "取消共享" : screenPreview is not null ? "停止共享" : "共享屏幕");
                 screen.IsEnabled = !busy && !screenStopping && room.State == MeetingState.Connected;
-                mic.Content(room.MicrophoneRunning ? "关闭麦克风" : "开启麦克风");
-                speaker.Content(room.SpeakerRunning ? "关闭声音" : "开启声音");
+                mic.Set(room.MicrophoneRunning ? "mic" : "mic_off", room.MicrophoneRunning ? "关闭麦克风" : "开启麦克风");
+                speaker.Set(room.SpeakerRunning ? "speaker" : "speaker_off", room.SpeakerRunning ? "关闭声音" : "开启声音");
                 mic.IsEnabled = speaker.IsEnabled = !busy && !audioBusy && room.State == MeetingState.Connected;
-                micDevice.IsEnabled = processMic.IsEnabled = !busy && !audioBusy && !room.MicrophoneRunning;
-                speakerDevice.IsEnabled = !busy && !audioBusy && !room.SpeakerRunning;
-                refreshDevices.IsEnabled = !busy && !audioBusy && !room.MicrophoneRunning && !room.SpeakerRunning;
+                micOptions.IsEnabled = speakerOptions.IsEnabled = !busy && !audioBusy;
                 audioStatus.Text = room.ScreenError ?? room.AudioError ?? room.CameraError ?? string.Empty;
                 audioStatus.IsVisible = audioStatus.Text.Length != 0;
                 foreach (var sid in tiles.Keys.Where(sid => !videos.Any(v => v.Video.Sid == sid)).ToArray())
                 {
                     grid.Remove(tiles[sid].Tile.Root);
+                    strip.Remove(tiles[sid].Tile.Root);
                     tiles[sid].Tile.Dispose();
                     tiles.Remove(sid);
                 }
@@ -133,7 +149,8 @@ public static class MeetingWindow
                     {
                         var pause = new TextButton().Content("暂停");
                         var quality = new TextButton().Content("质量");
-                        var tile = new ParticipantTile(dispatcher, new StackPanel().Horizontal().Children(quality, pause));
+                        ParticipantTile tile = null!;
+                        tile = new ParticipantTile(dispatcher, new StackPanel().Horizontal().Children(quality, pause, FocusButton(() => tile)));
                         pause.Click += () =>
                         {
                             if (room.Videos.FirstOrDefault(v => v.Video.Sid == sid) is { } current)
@@ -151,7 +168,6 @@ public static class MeetingWindow
                         };
                         entry = (tile, pause, quality);
                         tiles.Add(sid, entry);
-                        grid.Add(tile.Root);
                     }
                     entry.Pause.Content(track.Paused ? "继续" : "暂停");
                     entry.Pause.IsEnabled = room.State == MeetingState.Connected;
@@ -162,20 +178,65 @@ public static class MeetingWindow
                         available ? track.Video.Frames : null,
                         track.Paused ? "已暂停" : track.Muted ? "视频已关闭" : room.State == MeetingState.Reconnecting ? "正在重连…" : "等待视频");
                 }
-                grid.Reflow();
-                waiting.IsVisible = videos.Count == 0 && preview is null && screenPreview is null;
-                waiting.Text = room.VideoError is { } failure ? $"视频接收失败（{failure}）" : "等待远端视频";
+                var withoutVideo = people.Where(p => !videos.Any(v => v.Video.ParticipantIdentity == p.Identity)).ToArray();
+                foreach (var identity in placeholders.Keys.Where(id => !withoutVideo.Any(p => p.Identity == id)).ToArray())
+                {
+                    grid.Remove(placeholders[identity].Root);
+                    strip.Remove(placeholders[identity].Root);
+                    placeholders[identity].Dispose();
+                    placeholders.Remove(identity);
+                }
+                foreach (var person in withoutVideo)
+                {
+                    if (!placeholders.TryGetValue(person.Identity, out var tile))
+                        placeholders.Add(person.Identity, tile = new ParticipantTile(dispatcher, new StackPanel()));
+                    tile.Update(person.DisplayName, null, "暂无视频");
+                }
+
+                List<ParticipantTile> visible = [];
+                var activeScreen = videos.FirstOrDefault(v => v.IsScreen && !v.Muted);
+                ParticipantTile? automatic = activeScreen is not null ? tiles[activeScreen.Video.Sid].Tile : screenPreview is not null ? localScreen : null;
+                if (inRoom)
+                {
+                    visible.AddRange(videos.OrderByDescending(v => v.IsScreen).Select(v => tiles[v.Video.Sid].Tile));
+                    if (screenPreview is not null) visible.Add(localScreen);
+                    if (preview is not null || screenPreview is null) visible.Add(local);
+                    visible.AddRange(withoutVideo.Select(p => placeholders[p.Identity]));
+                }
+                if (!inRoom) useGrid = false;
+                if (focused is not null && !visible.Contains(focused)) focused = null;
+                var primary = focused ?? (!useGrid ? automatic : null);
+                var large = primary is null ? visible : [primary];
+                var small = primary is null ? [] : visible.Where(t => t != primary).ToList();
+                var layout = large.Concat(small).ToList();
+                if (!displayed.SequenceEqual(layout) || grid.Children.Count != large.Count)
+                {
+                    foreach (var child in grid.Children.ToArray()) grid.Remove(child);
+                    foreach (var child in strip.Children.ToArray()) strip.Remove(child);
+                    foreach (var tile in large) { tile.Root.Width = tile.Root.Height = double.NaN; grid.Add(tile.Root); }
+                    foreach (var tile in small) { tile.Root.Width = 220; tile.Root.Height = 126; strip.Add(tile.Root); }
+                    displayed = layout;
+                    grid.Reflow();
+                }
+                thumbnails.IsVisible = small.Count != 0;
+                overview.IsVisible = primary is not null;
+                fullscreen.IsVisible = primary is not null || window.WindowState == WindowState.FullScreen;
+                fullscreen.Set(window.WindowState == WindowState.FullScreen ? "fullscreen_exit" : "fullscreen",
+                    window.WindowState == WindowState.FullScreen ? "退出全屏" : "全屏");
+                waiting.IsVisible = visible.Count == 0;
+                waiting.Text = room.VideoError is { } failure ? $"视频接收失败（{failure}）" : state.Text;
                 join.IsEnabled = !busy && room.State == MeetingState.Disconnected;
                 leave.IsEnabled = tokenProvider is not null || (!busy && room.State != MeetingState.Disconnected);
                 end.IsEnabled = !busy && room.State == MeetingState.Connected;
             }
 
-            async Task AudioActionAsync(Func<Task> action)
+            async Task AudioActionAsync(Func<Task> action, Action? onSuccess = null)
             {
                 if (busy || audioBusy || closing) return;
                 audioBusy = true;
                 Refresh();
-                try { await action().ConfigureAwait(false); }
+                bool succeeded = false;
+                try { await action().ConfigureAwait(false); succeeded = true; }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
                 catch (Exception ex)
                 {
@@ -184,35 +245,74 @@ public static class MeetingWindow
                         if (!closing) window.ShowToast(ex is IOException or DllNotFoundException ? ex.Message : $"音频操作失败（{ex.GetType().Name}）");
                     });
                 }
-                finally { dispatcher.BeginInvoke(() => { audioBusy = false; Refresh(); }); }
+                finally
+                {
+                    dispatcher.BeginInvoke(() =>
+                    {
+                        audioBusy = false;
+                        Refresh();
+                        if (succeeded && !closing) onSuccess?.Invoke();
+                    });
+                }
             }
 
             void ToggleAudio(bool microphone)
             {
-                var selector = microphone ? micDevice : speakerDevice;
-                var name = selector.SelectedIndex > 0 ? selector.SelectedText : null;
-                bool process = processMic.IsChecked == true;
+                var name = microphone ? micDevice : speakerDevice;
+                bool process = processMic;
                 _ = AudioActionAsync(() => Task.Run(() => microphone
                     ? room.MicrophoneRunning ? room.StopMicrophoneAsync() : room.StartMicrophoneAsync(name, process, lifetimeToken)
                     : room.SpeakerRunning ? room.StopSpeakerAsync() : room.StartSpeakerAsync(name, lifetimeToken)));
             }
 
-            async Task RefreshDevicesAsync()
+            void OpenAudioMenu(bool microphone)
             {
-                var devices = await Task.Run(AudioDeviceManager.Enumerate).ConfigureAwait(false);
-                dispatcher.BeginInvoke(() =>
+                var anchor = microphone ? micOptions : speakerOptions;
+                IReadOnlyList<string> names = [];
+                _ = AudioActionAsync(async () =>
                 {
-                    if (closing) return;
-                    UpdateDevices(micDevice, "默认麦克风", devices.Inputs);
-                    UpdateDevices(speakerDevice, "默认扬声器", devices.Outputs);
+                    var devices = await Task.Run(AudioDeviceManager.Enumerate).ConfigureAwait(false);
+                    names = microphone ? devices.Inputs : devices.Outputs;
+                }, () =>
+                {
+                    if (busy || settingsDialog is not null) return;
+                    var current = microphone ? micDevice : speakerDevice;
+                    audioMenu.Items.Clear();
+                    AddDevice(microphone ? "系统默认麦克风" : "系统默认扬声器", null);
+                    foreach (var name in names) AddDevice(name, name);
+                    audioMenu.Show(anchor);
+
+                    void AddDevice(string label, string? name) => audioMenu.AddItem(
+                        $"{(name == current ? "✓  " : "    ")}{label.Replace("_", "__")}", chooseDevice, (microphone, name));
                 });
             }
 
-            static void UpdateDevices(ComboBox selector, string fallback, IReadOnlyList<string> names)
+            void SelectAudio(bool microphone, string? name)
             {
-                string? selected = selector.SelectedIndex > 0 ? selector.SelectedText : null;
-                string[] options = [fallback, .. names];
-                selector.Items(options).SelectedIndex(selected is null ? 0 : Math.Max(0, Array.IndexOf(options, selected, 1)));
+                var previous = microphone ? micDevice : speakerDevice;
+                if (previous == name || closing || busy || audioBusy) return;
+                if (!(microphone ? room.MicrophoneRunning : room.SpeakerRunning)) { Save(); return; }
+                if (room.State != MeetingState.Connected) return;
+                bool process = processMic;
+                _ = AudioActionAsync(async () =>
+                {
+                    await Task.Run(async () =>
+                    {
+                        Task Start(string? device) => microphone
+                            ? room.StartMicrophoneAsync(device, process, lifetimeToken)
+                            : room.StartSpeakerAsync(device, lifetimeToken);
+                        try { await Start(name).ConfigureAwait(false); }
+                        catch (Exception ex) when (ex is not OperationCanceledException && !lifetimeToken.IsCancellationRequested)
+                        {
+                            if (room.State == MeetingState.Connected)
+                                try { await Start(previous).ConfigureAwait(false); }
+                                catch (Exception) { /* Keep the original device error. */ }
+                            throw;
+                        }
+                    }).ConfigureAwait(false);
+                }, Save);
+
+                void Save() { if (microphone) micDevice = name; else speakerDevice = name; }
             }
 
             async Task ToggleScreenAsync()
@@ -242,7 +342,7 @@ public static class MeetingWindow
             async Task ToggleCameraAsync()
             {
                 if (cameraBusy || busy || closing) return;
-                var settings = new CameraSettings(device.Text.Trim(), TestPattern: args.Contains("--camera-test-pattern"));
+                var settings = new CameraSettings(cameraDevice.Trim(), TestPattern: args.Contains("--camera-test-pattern"));
                 bool stop = room.CameraPreview is not null;
                 cameraBusy = true;
                 Refresh();
@@ -344,7 +444,8 @@ public static class MeetingWindow
                 }
             });
             timer.Start();
-            window.Closed += () => { timer.Stop(); foreach (var entry in tiles.Values) entry.Tile.Dispose(); local.Dispose(); localScreen.Dispose(); process.Dispose(); lifetime.Dispose(); };
+            window.Closing += _ => settingsDialog?.Close();
+            window.Closed += () => { timer.Stop(); audioMenu.Dispose(); foreach (var entry in tiles.Values) entry.Tile.Dispose(); foreach (var tile in placeholders.Values) tile.Dispose(); local.Dispose(); localScreen.Dispose(); process.Dispose(); lifetime.Dispose(); };
 
             async Task ActAsync(bool connect, string? token = null)
             {
@@ -388,23 +489,76 @@ public static class MeetingWindow
             screen.Click += () => _ = ToggleScreenAsync();
             mic.Click += () => ToggleAudio(true);
             speaker.Click += () => ToggleAudio(false);
-            refreshDevices.Click += () => _ = AudioActionAsync(RefreshDevicesAsync);
+            micOptions.Click += () => OpenAudioMenu(true);
+            speakerOptions.Click += () => OpenAudioMenu(false);
+            overview.Click += () => { if (window.WindowState == WindowState.FullScreen) window.Restore(); focused = null; useGrid = true; Refresh(); };
+            fullscreen.Click += () =>
+            {
+                if (window.WindowState == WindowState.FullScreen) window.Restore();
+                else window.WindowState = WindowState.FullScreen;
+                Refresh();
+            };
+            close.Click += window.Close;
+            settings.Click += () => _ = ShowSettingsAsync();
+            async Task ShowSettingsAsync()
+            {
+                if (closing || settingsDialog is not null) return;
+                var dialog = new Window { Title = "会议设置", Padding = Thickness.Zero };
+                dialog.Resizable(460, 300, 360, 260, 800, 600);
+                var device = new OutlinedTextField { Label = "摄像头设备", Text = cameraDevice, IsEnabled = !cameraBusy && room.CameraPreview is null };
+                dialog.Closing += _ => cameraDevice = device.Text;
+                var processing = new MaterialCheckBox
+                {
+                    Content = new Label().Text("麦克风降噪 / 自动增益（下次开启时生效）"),
+                    IsChecked = processMic,
+                };
+                processing.CheckedChanged += value => processMic = value == true;
+                var metrics = new Label().Text(stats.Text);
+                var update = new DispatcherTimer().IntervalMs(1000).OnTick(() => metrics.Text = stats.Text);
+                var dismiss = new TextButton().Content("关闭").OnClick(dialog.Close);
+                dialog.PreviewKeyDown += e => { if (e.Key == Key.Escape) { e.Handled = true; dialog.Close(); } };
+                dialog.Content = new MaterialSurface
+                {
+                    Variant = MaterialSurfaceVariant.Dialog,
+                    CornerRadius = 0,
+                    Padding = new Thickness(24),
+                    Content = new Grid().Rows("*,Auto").Children(
+                        new ScrollViewer().VerticalScroll(ScrollMode.Auto).Content(new StackPanel().Spacing(12).Children(
+                            new Label().Text("会议设置").FontSize(22), device, processing, metrics)).GridPosition(0, 0),
+                        dismiss.HorizontalAlignment(HorizontalAlignment.Right).GridPosition(1, 0)),
+                };
+                settingsDialog = dialog;
+                update.Start();
+                try { await dialog.ShowDialogAsync(window); }
+                catch (Exception ex) { if (!closing) window.ShowToast($"无法打开会议设置（{ex.GetType().Name}）"); }
+                finally { update.Stop(); settingsDialog = null; }
+            }
+            window.PreviewKeyDown += e =>
+            {
+                if (e.Key != Key.Escape || window.WindowState != WindowState.FullScreen) return;
+                window.Restore(); Refresh();
+                e.Handled = true;
+            };
             window.Content = new MaterialSurface
             {
                 Padding = new Thickness(16),
-                Content = new Grid().Rows("Auto,Auto,*,Auto").Children(
-                    (tokenProvider is null ? new Grid().Columns("*,*,Auto,Auto").Children(url.Margin(0, 0, 8, 0).GridPosition(0, 0),
-                        jwt.Margin(0, 0, 8, 0).GridPosition(0, 1), join.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 2),
-                        leave.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 3)) :
-                        new Grid().Columns("*,Auto,Auto,Auto").Children(join.Content("重试加入").GridPosition(0, 1),
-                            end.GridPosition(0, 2), leave.GridPosition(0, 3))).GridPosition(0, 0),
-                    new StackPanel().Spacing(4).Children(state, participants,
-                         new Grid().Columns("*,Auto").Children(device.GridPosition(0, 0),
-                             camera.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 1)),
-                         new Grid().Columns("*,Auto,*,Auto").Children(micDevice.GridPosition(0, 0), mic.GridPosition(0, 1),
-                             speakerDevice.GridPosition(0, 2), speaker.GridPosition(0, 3)),
-                         new StackPanel().Horizontal().Children(refreshDevices, processMic, screen), audioStatus).Margin(0, 8, 0, 8).GridPosition(1, 0),
-                    new Grid().Children(grid, waiting).GridPosition(2, 0), stats.Margin(0, 8, 0, 0).GridPosition(3, 0)),
+                Content = new Grid().Rows("Auto,*,Auto,Auto").Children(
+                    new StackPanel().Spacing(6).Children(
+                        new Grid().Columns("*,Auto,Auto,Auto,Auto").Children(
+                            new StackPanel().Children(new Label().Text(window.Title), participants).GridPosition(0, 0),
+                            state.VerticalAlignment(VerticalAlignment.Center).GridPosition(0, 1),
+                            overview.GridPosition(0, 2), fullscreen.GridPosition(0, 3), close.GridPosition(0, 4)),
+                        tokenProvider is null ? new Grid().Columns("*,*,Auto").Children(url.Margin(0, 0, 8, 0).GridPosition(0, 0),
+                            jwt.Margin(0, 0, 8, 0).GridPosition(0, 1), join.GridPosition(0, 2)) : join.Content("重试加入").HorizontalAlignment(HorizontalAlignment.Left),
+                        audioStatus).Margin(0, 0, 0, 8).GridPosition(0, 0),
+                    new Grid().Children(grid, waiting).GridPosition(1, 0),
+                    thumbnails.GridPosition(2, 0),
+                    new Grid().Columns("*,Auto,*").Children(
+                        new StackPanel().Horizontal().Spacing(4).Children(
+                            new StackPanel().Horizontal().Children(mic, micOptions),
+                            new StackPanel().Horizontal().Children(speaker, speakerOptions), camera, screen, end, leave).GridPosition(0, 1),
+                        settings.HorizontalAlignment(HorizontalAlignment.Right).GridPosition(0, 2)
+                    ).Margin(0, 8, 0, 0).GridPosition(3, 0)),
             };
 
             Refresh();
