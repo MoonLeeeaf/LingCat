@@ -6,6 +6,8 @@
 dotnet run --project desktop_native/LingCat.Desktop.csproj
 ```
 
+发布：`dotnet publish desktop_native/LingCat.Desktop.csproj -c Release`。可执行文件在 Linux 和 macOS 上叫 `LingCat`，在 Windows 上叫 `LingCat.exe`。请保留发布目录中的原生库。升级时建议发布到空目录，避免误点旧版产物。
+
 每个系统用户只能运行一个 LingCat Desktop 实例。主窗口隐藏到托盘后仍占用该实例；从托盘退出程序后即可重新启动。
 
 首次连接服务端时，客户端会显示 Ed25519 公钥，请与管理员提供的公钥核对后再信任。服务端公钥变化时会显示新旧公钥，只有手动确认且握手验证通过后才会更新本地记录。登录、注册、恢复会话和切换账号都使用此流程。

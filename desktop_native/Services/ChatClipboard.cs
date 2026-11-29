@@ -58,7 +58,7 @@ internal static partial class ChatClipboard
             };
             start.Environment["GDK_BACKEND"] = "x11";
             if (Path.GetFileName(executable) == "dotnet")
-                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "LingCat.Desktop.dll"));
+                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, typeof(ChatClipboard).Assembly.GetName().Name + ".dll"));
             start.ArgumentList.Add("--clipboard-owner");
             start.ArgumentList.Add(kind);
             process = Process.Start(start);

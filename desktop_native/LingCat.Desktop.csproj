@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>LingCat</AssemblyName>
     <RootNamespace>LingCat_Desktop</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
